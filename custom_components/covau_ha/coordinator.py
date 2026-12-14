@@ -1,4 +1,5 @@
 """Data update coordinator for CovaU HA."""
+
 from __future__ import annotations
 
 import logging
@@ -7,10 +8,14 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .api import (
     CovauApiError,
+    CovauAuthError,
     CovauClient,
     CovauSessionExpired,
     build_daily_usage_summary,
@@ -30,31 +35,35 @@ _LOGGER = logging.getLogger(__name__)
 class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Coordinator for fetching CovaU portal data."""
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
-        """Initialize the coordinator."""
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        *,
+        client: CovauClient | None = None,
+    ) -> None:
+        """Initialise the coordinator."""
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=entry,
             name=DOMAIN,
             update_interval=ACCOUNT_UPDATE_INTERVAL,
         )
 
         self.entry = entry
-        self.account_no = entry.data[CONF_ACCOUNT_NO]
-        self.password = entry.data[CONF_PASSWORD]
-        self.client = CovauClient()
+        self.account_no: str = entry.data[CONF_ACCOUNT_NO]
+        self.password: str = entry.data[CONF_PASSWORD]
+        self.client = client or CovauClient(
+            session=async_create_clientsession(hass)
+        )
 
     async def async_shutdown(self) -> None:
         """Close resources."""
         await self.client.close()
 
     async def _ensure_authenticated(self) -> None:
-        """Log in if we don't currently have a valid session.
-
-        The covauToken cookie is only valid for ~2 hours, well inside the
-        30-minute poll interval, but a re-login can never hurt - authenticate()
-        is idempotent from the coordinator's point of view.
-        """
+        """Log in if we don't currently have a valid session."""
         if self.client.is_authenticated and await self.client.ping():
             return
         await self.client.authenticate(self.account_no, self.password)
@@ -68,8 +77,18 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             try:
                 await self.client.authenticate(self.account_no, self.password)
                 return await self._fetch_all()
+            except CovauAuthError as err:
+                raise ConfigEntryAuthFailed(
+                    "Invalid CovaU credentials; please re-authenticate"
+                ) from err
             except CovauApiError as err:
-                raise UpdateFailed(f"Unable to re-authenticate with CovaU: {err}") from err
+                raise UpdateFailed(
+                    f"Unable to re-authenticate with CovaU: {err}"
+                ) from err
+        except CovauAuthError as err:
+            raise ConfigEntryAuthFailed(
+                "Invalid CovaU credentials; please re-authenticate"
+            ) from err
         except CovauApiError as err:
             raise UpdateFailed(f"Unable to fetch CovaU data: {err}") from err
 
@@ -85,6 +104,7 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
             accounts = []
 
+        today = dt_util.now().date()
         services: dict[str, dict[str, Any]] = {}
         for account in accounts:
             if not isinstance(account, dict):
@@ -95,13 +115,11 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             rate_details = await self.client.get_rate_details(seq_product_item_id)
             raw_usage_summary = await self.client.get_usage_summary(seq_product_item_id)
-            # CovaU's usage/customer-summary returns every numeric field as a
-            # string (sometimes "$"-prefixed, sometimes the literal "None"),
-            # so this coerces them into real floats/None before any sensor
-            # touches them - see normalize_usage_summary() for details.
             usage_summary = normalize_usage_summary(raw_usage_summary)
             daily_readings = await self.client.get_usage_daily(
-                seq_product_item_id, days=DEFAULT_USAGE_DAYS
+                seq_product_item_id,
+                days=DEFAULT_USAGE_DAYS,
+                end_date=today,
             )
 
             services[seq_product_item_id] = {

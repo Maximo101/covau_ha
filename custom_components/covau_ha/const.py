@@ -1,4 +1,5 @@
 """Constants for the CovaU HA integration."""
+
 from __future__ import annotations
 
 from datetime import timedelta
@@ -11,13 +12,12 @@ CONF_PASSWORD = "password"
 BASE_URL = "https://www.myaccount.covau.com.au"
 
 DEFAULT_USAGE_DAYS = 31
+REQUEST_TIMEOUT = 30
 
 ACCOUNT_UPDATE_INTERVAL = timedelta(minutes=30)
 
-STORAGE_VERSION = 1
-
 # Session cookies set on /wp-json/covau/v1/login. aiohttp's cookie jar
-# carries these automatically once set - listed here only for reference
+# carries these automatically once set - listed here for reference
 # and for diagnostics redaction.
 SESSION_COOKIE_NAMES = {
     "covauToken",
@@ -29,7 +29,10 @@ SESSION_COOKIE_NAMES = {
 SENSITIVE_KEYS = {
     "OssLogin",
     "Password",
+    "password",
+    "account_no",
     "accountNo",
+    "accountNumber",
     "customerName",
     "postalAddress",
     "phoneStd",
@@ -41,6 +44,12 @@ SENSITIVE_KEYS = {
     "suburb",
     "postCode",
     "siteAddress",
+    "siteId",
+    "site_id",
+    "nmi",
+    "NMI",
+    "mirn",
+    "MIRN",
     "contactName",
     "contactFirstName",
     "contactLastName",
