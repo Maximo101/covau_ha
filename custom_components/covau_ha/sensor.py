@@ -37,6 +37,30 @@ def _service_display_info(account: dict[str, Any]) -> tuple[str, str]:
     return _SERVICE_TYPE_MAP.get(prefix, ("Energy Service", "Energy Service"))
 
 
+def _service_has_ev_tier(service: dict[str, Any]) -> bool:
+    """Return True if the service has EV off-peak usage or an EV tariff tier."""
+    totals = service.get("daily_usage_totals") or {}
+    if (totals.get("off_peak_ev") or 0) > 0:
+        return True
+    for rate in service.get("rates") or []:
+        slug = str(rate.get("slug") or "")
+        if "ev_off_peak" in slug or "off_peak_ev" in slug:
+            return True
+    return False
+
+
+def _service_has_free_tier(service: dict[str, Any]) -> bool:
+    """Return True if the service has free off-peak usage or a free tariff tier."""
+    totals = service.get("daily_usage_totals") or {}
+    if (totals.get("off_peak_free") or 0) > 0:
+        return True
+    for rate in service.get("rates") or []:
+        slug = str(rate.get("slug") or "")
+        if "free_usage" in slug or "off_peak_free" in slug:
+            return True
+    return False
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: CovauConfigEntry,
@@ -48,7 +72,10 @@ async def async_setup_entry(
     entities: list[SensorEntity] = []
 
     services = (coordinator.data or {}).get("services", {})
-    for seq_product_item_id in services:
+    for seq_product_item_id, service in services.items():
+        service_data = service if isinstance(service, dict) else {}
+        totals = service_data.get("daily_usage_totals") or {}
+
         entities.extend(
             [
                 CovauCycleUsageTotalSensor(coordinator, entry, seq_product_item_id),
@@ -70,6 +97,48 @@ async def async_setup_entry(
                 ),
             ]
         )
+
+        if _service_has_ev_tier(service_data):
+            entities.append(
+                CovauDailyOffPeakEvUsageSensor(
+                    coordinator, entry, seq_product_item_id
+                )
+            )
+            if totals.get("off_peak_ev_cost") is not None:
+                entities.append(
+                    CovauDailyOffPeakEvCostSensor(
+                        coordinator, entry, seq_product_item_id
+                    )
+                )
+
+        if _service_has_free_tier(service_data):
+            entities.append(
+                CovauDailyOffPeakFreeUsageSensor(
+                    coordinator, entry, seq_product_item_id
+                )
+            )
+            if totals.get("off_peak_free_cost") is not None:
+                entities.append(
+                    CovauDailyOffPeakFreeCostSensor(
+                        coordinator, entry, seq_product_item_id
+                    )
+                )
+
+        for rate in service_data.get("rates") or []:
+            slug = str(rate.get("slug") or "")
+            usage_desc = str(rate.get("usage_desc") or "")
+            unit_desc = str(rate.get("unit_desc") or "")
+            if slug and usage_desc:
+                entities.append(
+                    CovauTariffRateSensor(
+                        coordinator,
+                        entry,
+                        seq_product_item_id,
+                        slug,
+                        usage_desc,
+                        unit_desc,
+                    )
+                )
 
     async_add_entities(entities)
 
@@ -119,6 +188,15 @@ class CovauServiceSensorBase(CovauSensorBase):
     @property
     def _daily_totals(self) -> dict[str, Any]:
         return self._service.get("daily_usage_totals") or {}
+
+    @property
+    def _usage_period(self) -> dict[str, Any]:
+        return self._service.get("usage_period") or {}
+
+    @property
+    def _rates(self) -> list[dict[str, Any]]:
+        rates = self._service.get("rates")
+        return rates if isinstance(rates, list) else []
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -259,12 +337,27 @@ class CovauBillingCycleDaySensor(CovauServiceSensorBase):
             "period_days": self._usage_summary.get("periodDays"),
             "last_invoice_date": self._usage_summary.get("lastInvoiceDate"),
             "next_invoice_date": self._usage_summary.get("nextInvoiceDate"),
+            "period_start_date": self._usage_period.get("start_date"),
+            "period_end_date": self._usage_period.get("end_date"),
             "warning_message": self._usage_summary.get("warningMessage"),
             "usage_message": self._usage_summary.get("usageMessage"),
         }
 
 
-class CovauDailyPeakUsageSensor(CovauServiceSensorBase):
+class CovauPeriodSensorBase(CovauServiceSensorBase):
+    """Base for sensors aggregated over the current billing period."""
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        if not self._usage_period:
+            return {}
+        return {
+            "period_start_date": self._usage_period.get("start_date"),
+            "period_end_date": self._usage_period.get("end_date"),
+        }
+
+
+class CovauDailyPeakUsageSensor(CovauPeriodSensorBase):
     """Total peak usage over the current billing period."""
 
     _attr_translation_key = "period_peak_usage"
@@ -279,7 +372,7 @@ class CovauDailyPeakUsageSensor(CovauServiceSensorBase):
         return self._daily_totals.get("peak")
 
 
-class CovauDailyOffPeakUsageSensor(CovauServiceSensorBase):
+class CovauDailyOffPeakUsageSensor(CovauPeriodSensorBase):
     """Total off-peak usage over the current billing period."""
 
     _attr_translation_key = "period_off_peak_usage"
@@ -294,7 +387,37 @@ class CovauDailyOffPeakUsageSensor(CovauServiceSensorBase):
         return self._daily_totals.get("off_peak")
 
 
-class CovauDailyStandardFitSensor(CovauServiceSensorBase):
+class CovauDailyOffPeakEvUsageSensor(CovauPeriodSensorBase):
+    """Total EV off-peak usage over the current billing period."""
+
+    _attr_translation_key = "period_off_peak_ev_usage"
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_state_class = SensorStateClass.TOTAL
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_suggested_display_precision = 2
+    _key = "period_off_peak_ev_usage"
+
+    @property
+    def native_value(self) -> float | None:
+        return self._daily_totals.get("off_peak_ev")
+
+
+class CovauDailyOffPeakFreeUsageSensor(CovauPeriodSensorBase):
+    """Total free off-peak usage over the current billing period."""
+
+    _attr_translation_key = "period_off_peak_free_usage"
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_state_class = SensorStateClass.TOTAL
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_suggested_display_precision = 2
+    _key = "period_off_peak_free_usage"
+
+    @property
+    def native_value(self) -> float | None:
+        return self._daily_totals.get("off_peak_free")
+
+
+class CovauDailyStandardFitSensor(CovauPeriodSensorBase):
     """Total standard feed-in (solar export) over the current billing period."""
 
     _attr_translation_key = "period_standard_fit"
@@ -309,7 +432,7 @@ class CovauDailyStandardFitSensor(CovauServiceSensorBase):
         return self._daily_totals.get("standard_fit")
 
 
-class CovauDailyPeakCostSensor(CovauServiceSensorBase):
+class CovauDailyPeakCostSensor(CovauPeriodSensorBase):
     """Total peak cost over the current billing period, from netAmount."""
 
     _attr_translation_key = "period_peak_cost"
@@ -324,7 +447,7 @@ class CovauDailyPeakCostSensor(CovauServiceSensorBase):
         return self._daily_totals.get("peak_cost")
 
 
-class CovauDailyOffPeakCostSensor(CovauServiceSensorBase):
+class CovauDailyOffPeakCostSensor(CovauPeriodSensorBase):
     """Total off-peak cost over the current billing period, from netAmount."""
 
     _attr_translation_key = "period_off_peak_cost"
@@ -339,7 +462,37 @@ class CovauDailyOffPeakCostSensor(CovauServiceSensorBase):
         return self._daily_totals.get("off_peak_cost")
 
 
-class CovauDailyStandardFitCreditSensor(CovauServiceSensorBase):
+class CovauDailyOffPeakEvCostSensor(CovauPeriodSensorBase):
+    """Total EV off-peak cost over the current billing period, from netAmount."""
+
+    _attr_translation_key = "period_off_peak_ev_cost"
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_state_class = SensorStateClass.TOTAL
+    _attr_native_unit_of_measurement = CURRENCY_AUD
+    _attr_suggested_display_precision = 2
+    _key = "period_off_peak_ev_cost"
+
+    @property
+    def native_value(self) -> float | None:
+        return self._daily_totals.get("off_peak_ev_cost")
+
+
+class CovauDailyOffPeakFreeCostSensor(CovauPeriodSensorBase):
+    """Total free off-peak cost over the current billing period, from netAmount."""
+
+    _attr_translation_key = "period_off_peak_free_cost"
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_state_class = SensorStateClass.TOTAL
+    _attr_native_unit_of_measurement = CURRENCY_AUD
+    _attr_suggested_display_precision = 2
+    _key = "period_off_peak_free_cost"
+
+    @property
+    def native_value(self) -> float | None:
+        return self._daily_totals.get("off_peak_free_cost")
+
+
+class CovauDailyStandardFitCreditSensor(CovauPeriodSensorBase):
     """Total solar export credit over the current billing period.
 
     Naturally negative-or-zero, since a feed-in credit reduces the bill.
@@ -357,7 +510,7 @@ class CovauDailyStandardFitCreditSensor(CovauServiceSensorBase):
         return self._daily_totals.get("standard_fit_credit")
 
 
-class CovauDailySupplyChargeCostSensor(CovauServiceSensorBase):
+class CovauDailySupplyChargeCostSensor(CovauPeriodSensorBase):
     """Total supply charge cost over the current billing period."""
 
     _attr_translation_key = "period_supply_charge_cost"
@@ -370,3 +523,67 @@ class CovauDailySupplyChargeCostSensor(CovauServiceSensorBase):
     @property
     def native_value(self) -> float | None:
         return self._daily_totals.get("supply_charge_cost")
+
+
+class CovauTariffRateSensor(CovauServiceSensorBase):
+    """Dynamic tariff rate sensor sourced from utility/rate-details."""
+
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 3
+
+    def __init__(
+        self,
+        coordinator: CovauCoordinator,
+        entry: CovauConfigEntry,
+        seq_product_item_id: str,
+        rate_slug: str,
+        usage_desc: str,
+        unit_desc: str,
+    ) -> None:
+        self._rate_slug = rate_slug
+        self._default_unit_desc = unit_desc
+        self._attr_name = f"Tariff {usage_desc}"
+        super().__init__(coordinator, entry, seq_product_item_id)
+
+    @property
+    def _key(self) -> str:
+        return f"rate_{self._rate_slug}"
+
+    @property
+    def _rate(self) -> dict[str, Any] | None:
+        for rate in self._rates:
+            if rate.get("slug") == self._rate_slug:
+                return rate
+        return None
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._rate is not None
+
+    @property
+    def native_value(self) -> float | None:
+        rate = self._rate
+        if rate is None:
+            return None
+        return rate.get("effective_rate")
+
+    @property
+    def native_unit_of_measurement(self) -> str | None:
+        rate = self._rate
+        unit = (rate or {}).get("unit_desc") or self._default_unit_desc
+        return str(unit) if unit else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        rate = self._rate
+        if rate is None:
+            return {}
+        return {
+            "usage_desc": rate.get("usage_desc"),
+            "unit_desc": rate.get("unit_desc"),
+            "unit_rate_ex_gst": rate.get("unit_rate_ex_gst"),
+            "unit_rate_inc_gst": rate.get("unit_rate_inc_gst"),
+            "gst_included": rate.get("gst_included"),
+            "start_date": rate.get("start_date"),
+            "end_date": rate.get("end_date"),
+        }

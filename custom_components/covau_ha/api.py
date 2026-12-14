@@ -34,6 +34,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 import logging
+import re
 from typing import Any
 
 import aiohttp
@@ -89,58 +90,198 @@ def parse_covau_datetime(value: str) -> datetime:
     return datetime(year, month, day, hour, minute, second)
 
 
+def parse_covau_day_month(
+    value: str | None, reference_date: date
+) -> date | None:
+    """Parse a CovaU day-month string ("DD Mon", no year) relative to reference_date.
+
+    If the parsed date in reference_date.year is after reference_date (for
+    example "03 Dec" when reference_date is in January), roll back to the
+    previous year.
+    """
+    if not value:
+        return None
+    text = str(value).strip()
+    if not text or text.lower() == "none":
+        return None
+    try:
+        # Parse with a leap year so "29 Feb" does not fail before year resolution.
+        parsed_stub = datetime.strptime(f"{text} 2000", "%d %b %Y").date()
+    except ValueError:
+        return None
+
+    for year in (reference_date.year, reference_date.year - 1):
+        try:
+            candidate = date(year, parsed_stub.month, parsed_stub.day)
+        except ValueError:
+            continue
+        if candidate <= reference_date:
+            return candidate
+    return None
+
+
+def resolve_billing_cycle_start(
+    usage_summary: dict[str, Any] | None,
+    today: date,
+    *,
+    default_days: int = DEFAULT_USAGE_DAYS,
+) -> date:
+    """Determine the billing-cycle start date for usage/daily queries.
+
+    Prefers lastInvoiceDate from usage/customer-summary when valid and within
+    120 days of today; falls back to currentDays, then default_days.
+    """
+    if isinstance(usage_summary, dict):
+        invoice_start = parse_covau_day_month(
+            usage_summary.get("lastInvoiceDate"), today
+        )
+        if invoice_start is not None and 0 <= (today - invoice_start).days <= 120:
+            return invoice_start
+
+        current_days = _parse_covau_amount(usage_summary.get("currentDays"))
+        if current_days is not None and current_days >= 1:
+            elapsed = max(int(round(current_days)) - 1, 0)
+            return today - timedelta(days=elapsed)
+
+    return today - timedelta(days=default_days)
+
+
+def _slugify_usage_desc(value: str) -> str:
+    """Convert a tariff usageDesc into a stable lowercase snake_case slug."""
+    slug = re.sub(r"[^a-z0-9]+", "_", value.strip().lower()).strip("_")
+    return slug
+
+
+def parse_rate_details(
+    rate_details: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Normalise utility/rate-details pricings into structured tariff rows."""
+    if not isinstance(rate_details, dict):
+        return []
+    pricings = rate_details.get("pricings")
+    if not isinstance(pricings, list):
+        return []
+
+    parsed: list[dict[str, Any]] = []
+    seen_slugs: dict[str, int] = {}
+    for row in pricings:
+        if not isinstance(row, dict):
+            continue
+        usage_desc = str(row.get("usageDesc") or "").strip()
+        if not usage_desc:
+            continue
+        unit_desc = str(row.get("unitDesc") or "").strip()
+        rate_ex_gst = _parse_covau_amount(row.get("unitRate"))
+        rate_inc_gst = _parse_covau_amount(row.get("unitRateIncGst"))
+        effective_rate = rate_inc_gst if rate_inc_gst is not None else rate_ex_gst
+        if effective_rate is None:
+            continue
+
+        base_slug = _slugify_usage_desc(usage_desc)
+        if not base_slug:
+            continue
+        count = seen_slugs.get(base_slug, 0) + 1
+        seen_slugs[base_slug] = count
+        slug = base_slug if count == 1 else f"{base_slug}_{count}"
+
+        parsed.append(
+            {
+                "slug": slug,
+                "usage_desc": usage_desc,
+                "unit_desc": unit_desc,
+                "unit_rate_ex_gst": rate_ex_gst,
+                "unit_rate_inc_gst": rate_inc_gst,
+                "effective_rate": effective_rate,
+                "gst_included": rate_inc_gst is not None,
+                "start_date": row.get("startDate"),
+                "end_date": row.get("endDate"),
+            }
+        )
+    return parsed
+
+
 def build_daily_usage_summary(
     readings: list[dict[str, Any]] | None,
-) -> dict[str, float]:
+) -> dict[str, float | None]:
     """Sum readValue/netAmount by category for a set of usage/daily readings.
 
     Categories are normalised to lowercase-alnum before matching, mirroring
     the normalizeCategory() function in the Usage Details page JS, so
-    "Off-Peak", "OffPeak", "off peak" etc all collapse to the same key.
+    "Off-Peak", "OffPeak", "Off Peak" collapse to the same key, while
+    multi-tier plans ("Off Peak - EV", "Off Peak - Free") are tracked
+    separately so they are not silently dropped.
 
-    A fourth category, "Daily" (the daily supply charge), also appears in
-    live data alongside Peak/Off Peak/Standard FiT. Its readValue is always
-    "0.0000" (it's a flat charge, not a usage quantity) but its netAmount is
-    the real daily supply charge in AUD, so it's tracked here as a cost-only
-    total rather than folded into a usage figure.
+    When CovaU omits netAmount (returns null for every reading in a category),
+    the corresponding cost total is returned as None rather than a misleading
+    0.0. Accounts that do populate netAmount continue to sum normally.
     """
-    totals: dict[str, float] = {
+    usage_totals: dict[str, float] = {
         "peak": 0.0,
         "off_peak": 0.0,
+        "off_peak_ev": 0.0,
+        "off_peak_free": 0.0,
         "standard_fit": 0.0,
+    }
+    cost_totals: dict[str, float] = {
         "peak_cost": 0.0,
         "off_peak_cost": 0.0,
+        "off_peak_ev_cost": 0.0,
+        "off_peak_free_cost": 0.0,
         # Solar export nets a negative netAmount (a credit against the
         # bill), so this total is naturally negative-or-zero.
         "standard_fit_credit": 0.0,
         "supply_charge_cost": 0.0,
     }
-    if not isinstance(readings, list):
-        # CovaU returns something other than a JSON array when there's no
-        # usage data yet for the account (e.g. a dict like
-        # {"success": false, "message": "..."}) rather than an empty [].
-        # Treat anything non-list as "no readings" instead of crashing.
-        return totals
-    for reading in readings:
-        if not isinstance(reading, dict):
-            continue
-        category = "".join(
-            ch for ch in str(reading.get("category") or "").lower() if ch.isalnum()
-        )
-        value = float(reading.get("readValue") or 0)
-        cost = float(reading.get("netAmount") or 0)
-        if category == "peak":
-            totals["peak"] += value
-            totals["peak_cost"] += cost
-        elif category == "offpeak":
-            totals["off_peak"] += value
-            totals["off_peak_cost"] += cost
-        elif category == "standardfit":
-            totals["standard_fit"] += value
-            totals["standard_fit_credit"] += cost
-        elif category == "daily":
-            totals["supply_charge_cost"] += cost
-    return totals
+    has_cost: dict[str, bool] = {key: False for key in cost_totals}
+
+    if isinstance(readings, list):
+        for reading in readings:
+            if not isinstance(reading, dict):
+                continue
+            category = "".join(
+                ch
+                for ch in str(reading.get("category") or "").lower()
+                if ch.isalnum()
+            )
+            value = _parse_covau_amount(reading.get("readValue")) or 0.0
+            cost = _parse_covau_amount(reading.get("netAmount"))
+
+            if category == "peak":
+                usage_totals["peak"] += value
+                if cost is not None:
+                    cost_totals["peak_cost"] += cost
+                    has_cost["peak_cost"] = True
+            elif category == "offpeak":
+                usage_totals["off_peak"] += value
+                if cost is not None:
+                    cost_totals["off_peak_cost"] += cost
+                    has_cost["off_peak_cost"] = True
+            elif category in ("offpeakev", "evoffpeak"):
+                usage_totals["off_peak_ev"] += value
+                if cost is not None:
+                    cost_totals["off_peak_ev_cost"] += cost
+                    has_cost["off_peak_ev_cost"] = True
+            elif category in ("offpeakfree", "freeusage"):
+                usage_totals["off_peak_free"] += value
+                if cost is not None:
+                    cost_totals["off_peak_free_cost"] += cost
+                    has_cost["off_peak_free_cost"] = True
+            elif category == "standardfit":
+                usage_totals["standard_fit"] += value
+                if cost is not None:
+                    cost_totals["standard_fit_credit"] += cost
+                    has_cost["standard_fit_credit"] = True
+            elif category == "daily":
+                if cost is not None:
+                    cost_totals["supply_charge_cost"] += cost
+                    has_cost["supply_charge_cost"] = True
+
+    result: dict[str, float | None] = {
+        key: round(total, 4) for key, total in usage_totals.items()
+    }
+    for key, total in cost_totals.items():
+        result[key] = round(total, 4) if has_cost[key] else None
+    return result
 
 
 def _parse_covau_amount(value: Any) -> float | None:
@@ -336,6 +477,7 @@ class CovauClient:
         seq_product_item_id: str,
         *,
         days: int = DEFAULT_USAGE_DAYS,
+        start_date: date | None = None,
         end_date: date | None = None,
     ) -> list[dict[str, Any]] | None:
         """Return daily usage readings for a site over the given window.
@@ -344,13 +486,17 @@ class CovauClient:
         being an AU site - parse accordingly, don't assume DD/MM/YYYY.
         """
         resolved_end = end_date or date.today()
-        start_date = resolved_end - timedelta(days=days)
+        resolved_start = (
+            start_date
+            if start_date is not None
+            else (resolved_end - timedelta(days=days))
+        )
         return await self._request_json(
             "GET",
             "/wp-json/covau/v1/usage/daily",
             params={
                 "seqProductItemId": seq_product_item_id,
-                "startDate": start_date.isoformat(),
+                "startDate": resolved_start.isoformat(),
                 "endDate": resolved_end.isoformat(),
             },
         )

@@ -63,6 +63,12 @@
       "period_off_peak_usage": {
         "name": "Period Off-Peak Usage"
       },
+      "period_off_peak_ev_usage": {
+        "name": "Period EV Off-Peak Usage"
+      },
+      "period_off_peak_free_usage": {
+        "name": "Period Free Usage"
+      },
       "period_standard_fit": {
         "name": "Period Standard FiT"
       },
@@ -71,6 +77,12 @@
       },
       "period_off_peak_cost": {
         "name": "Period Off-Peak Cost"
+      },
+      "period_off_peak_ev_cost": {
+        "name": "Period EV Off-Peak Cost"
+      },
+      "period_off_peak_free_cost": {
+        "name": "Period Free Cost"
       },
       "period_standard_fit_credit": {
         "name": "Period Standard FiT Credit"

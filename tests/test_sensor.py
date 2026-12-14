@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import MagicMock
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfEnergy
+from homeassistant.core import HomeAssistant
 
 from custom_components.covau_ha.const import DOMAIN
 from custom_components.covau_ha.sensor import (
@@ -15,8 +17,12 @@ from custom_components.covau_ha.sensor import (
     CovauCostPerDaySensor,
     CovauCurrentCycleCostSensor,
     CovauCycleUsageTotalSensor,
+    CovauDailyOffPeakEvUsageSensor,
+    CovauDailyOffPeakFreeUsageSensor,
     CovauDailyPeakCostSensor,
     CovauDailyPeakUsageSensor,
+    CovauTariffRateSensor,
+    async_setup_entry,
 )
 
 
@@ -115,3 +121,87 @@ def test_sensor_classes_and_units() -> None:
     assert peak_cost._attr_device_class == SensorDeviceClass.MONETARY
     assert peak_cost._attr_state_class == SensorStateClass.TOTAL
     assert peak_cost.native_value == 5.0
+
+
+def test_setup_entry_adds_tariff_and_multitier_sensors() -> None:
+    coordinator, entry = _make_coordinator_and_entry()
+    entry.runtime_data = coordinator
+    service = coordinator.data["services"]["100001"]
+    service["usage_period"] = {
+        "start_date": "2026-12-03",
+        "end_date": "2026-12-14",
+    }
+    service["daily_usage_totals"].update(
+        {
+            "off_peak_ev": 18.5,
+            "off_peak_free": 42.0,
+            "off_peak_ev_cost": None,
+            "off_peak_free_cost": None,
+            "peak_cost": None,
+        }
+    )
+    service["rates"] = [
+        {
+            "slug": "daily_supply_charge",
+            "usage_desc": "Daily Supply Charge",
+            "unit_desc": "c/Day",
+            "unit_rate_ex_gst": 120.0,
+            "unit_rate_inc_gst": 132.0,
+            "effective_rate": 132.0,
+            "gst_included": True,
+            "start_date": "01/08/2026",
+            "end_date": None,
+        },
+        {
+            "slug": "ev_off_peak_usage_step_1",
+            "usage_desc": "EV Off Peak Usage - Step 1",
+            "unit_desc": "c/kWh",
+            "unit_rate_ex_gst": 14.0,
+            "unit_rate_inc_gst": 15.4,
+            "effective_rate": 15.4,
+            "gst_included": True,
+            "start_date": "01/08/2026",
+            "end_date": None,
+        },
+        {
+            "slug": "feed_in_peak_step_1",
+            "usage_desc": "Feed-in Peak - Step 1",
+            "unit_desc": "c/kWh",
+            "unit_rate_ex_gst": -10.0,
+            "unit_rate_inc_gst": None,
+            "effective_rate": -10.0,
+            "gst_included": False,
+            "start_date": "01/08/2026",
+            "end_date": None,
+        },
+    ]
+
+    added = []
+    asyncio.run(async_setup_entry(HomeAssistant(), entry, added.extend))
+
+    # 13 base + 2 multi-tier usage (EV + Free; costs skipped when None) + 3 tariff rates
+    assert len(added) == 18
+
+    ev_sensor = next(
+        e for e in added if isinstance(e, CovauDailyOffPeakEvUsageSensor)
+    )
+    assert ev_sensor.native_value == 18.5
+    assert ev_sensor.extra_state_attributes == {
+        "period_start_date": "2026-12-03",
+        "period_end_date": "2026-12-14",
+    }
+
+    free_sensor = next(
+        e for e in added if isinstance(e, CovauDailyOffPeakFreeUsageSensor)
+    )
+    assert free_sensor.native_value == 42.0
+
+    tariff_sensors = [e for e in added if isinstance(e, CovauTariffRateSensor)]
+    assert len(tariff_sensors) == 3
+    by_slug = {s._rate_slug: s for s in tariff_sensors}
+    assert by_slug["daily_supply_charge"].native_value == 132.0
+    assert by_slug["daily_supply_charge"].native_unit_of_measurement == "c/Day"
+    assert by_slug["daily_supply_charge"]._attr_name == "Tariff Daily Supply Charge"
+    assert by_slug["feed_in_peak_step_1"].native_value == -10.0
+    assert by_slug["feed_in_peak_step_1"].native_unit_of_measurement == "c/kWh"
+    assert by_slug["feed_in_peak_step_1"].extra_state_attributes["gst_included"] is False

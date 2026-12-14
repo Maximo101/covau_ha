@@ -18,7 +18,10 @@ from custom_components.covau_ha.api import (
     build_daily_usage_summary,
     normalize_usage_summary,
     parse_covau_datetime,
+    parse_covau_day_month,
+    parse_rate_details,
     redact_sensitive,
+    resolve_billing_cycle_start,
 )
 
 
@@ -115,6 +118,8 @@ def test_build_daily_usage_summary() -> None:
         {"category": "Peak", "readValue": "10.5", "netAmount": "4.20"},
         {"category": "Off-Peak", "readValue": "20.0", "netAmount": "3.00"},
         {"category": "Off Peak", "readValue": "5.5", "netAmount": "0.85"},
+        {"category": "Off Peak - EV", "readValue": "12.0", "netAmount": "1.80"},
+        {"category": "Off Peak - Free", "readValue": "30.0", "netAmount": "0.00"},
         {"category": "Standard FiT", "readValue": "8.0", "netAmount": "-0.40"},
         {"category": "Daily", "readValue": "0.0000", "netAmount": "1.50"},
     ]
@@ -123,14 +128,110 @@ def test_build_daily_usage_summary() -> None:
     assert totals["peak_cost"] == pytest.approx(4.20)
     assert totals["off_peak"] == pytest.approx(25.5)
     assert totals["off_peak_cost"] == pytest.approx(3.85)
+    assert totals["off_peak_ev"] == pytest.approx(12.0)
+    assert totals["off_peak_ev_cost"] == pytest.approx(1.80)
+    assert totals["off_peak_free"] == pytest.approx(30.0)
+    assert totals["off_peak_free_cost"] == pytest.approx(0.0)
     assert totals["standard_fit"] == pytest.approx(8.0)
     assert totals["standard_fit_credit"] == pytest.approx(-0.40)
     assert totals["supply_charge_cost"] == pytest.approx(1.50)
 
 
+def test_build_daily_usage_summary_null_net_amount_returns_none() -> None:
+    readings = [
+        {"category": "Peak", "readValue": "10.0", "netAmount": None},
+        {"category": "Off Peak", "readValue": "15.0", "netAmount": None},
+        {"category": "Off Peak - EV", "readValue": "8.5", "netAmount": None},
+        {"category": "Off Peak - Free", "readValue": "22.0", "netAmount": None},
+        {"category": "Standard FiT", "readValue": "6.0", "netAmount": None},
+    ]
+    totals = build_daily_usage_summary(readings)
+    assert totals["peak"] == pytest.approx(10.0)
+    assert totals["off_peak"] == pytest.approx(15.0)
+    assert totals["off_peak_ev"] == pytest.approx(8.5)
+    assert totals["off_peak_free"] == pytest.approx(22.0)
+    assert totals["standard_fit"] == pytest.approx(6.0)
+    assert totals["peak_cost"] is None
+    assert totals["off_peak_cost"] is None
+    assert totals["off_peak_ev_cost"] is None
+    assert totals["off_peak_free_cost"] is None
+    assert totals["standard_fit_credit"] is None
+    assert totals["supply_charge_cost"] is None
+
+
 def test_build_daily_usage_summary_handles_non_list() -> None:
     totals = build_daily_usage_summary({"success": False})  # type: ignore[arg-type]
-    assert all(val == 0.0 for val in totals.values())
+    assert totals["peak"] == 0.0
+    assert totals["off_peak"] == 0.0
+    assert totals["off_peak_ev"] == 0.0
+    assert totals["off_peak_free"] == 0.0
+    assert totals["standard_fit"] == 0.0
+    assert totals["peak_cost"] is None
+    assert totals["supply_charge_cost"] is None
+
+
+def test_parse_covau_day_month_and_year_rollover() -> None:
+    assert parse_covau_day_month("03 Dec", date(2026, 12, 14)) == date(2026, 12, 3)
+    assert parse_covau_day_month("03 Dec", date(2027, 1, 2)) == date(2026, 12, 3)
+    assert parse_covau_day_month("None", date(2026, 12, 14)) is None
+    assert parse_covau_day_month("not-a-date", date(2026, 12, 14)) is None
+
+
+def test_resolve_billing_cycle_start() -> None:
+    today = date(2026, 12, 14)
+    assert resolve_billing_cycle_start(
+        {"lastInvoiceDate": "03 Dec", "currentDays": 11.0}, today
+    ) == date(2026, 12, 3)
+    assert resolve_billing_cycle_start(
+        {"lastInvoiceDate": None, "currentDays": 5.0}, today
+    ) == date(2026, 12, 10)
+    assert resolve_billing_cycle_start(None, today, default_days=31) == date(
+        2026, 11, 13
+    )
+
+
+def test_parse_rate_details() -> None:
+    raw = {
+        "pricings": [
+            {
+                "usageDesc": "Daily Supply Charge",
+                "unitDesc": "c/Day",
+                "unitRate": "120.00",
+                "unitRateIncGst": "132.000",
+                "startDate": "01/08/2026",
+                "endDate": None,
+            },
+            {
+                "usageDesc": "Feed-in Peak - Step 1",
+                "unitDesc": "c/kWh",
+                "unitRate": "-10.00",
+                "unitRateIncGst": None,
+                "startDate": "01/08/2026",
+                "endDate": None,
+            },
+            {
+                "usageDesc": "Free Usage - Step 1",
+                "unitDesc": "c/kWh",
+                "unitRate": "0.00",
+                "unitRateIncGst": None,
+                "startDate": "01/08/2026",
+                "endDate": None,
+            },
+        ]
+    }
+    rates = parse_rate_details(raw)
+    assert len(rates) == 3
+    assert rates[0]["slug"] == "daily_supply_charge"
+    assert rates[0]["unit_desc"] == "c/Day"
+    assert rates[0]["effective_rate"] == pytest.approx(132.0)
+    assert rates[0]["gst_included"] is True
+    assert rates[1]["slug"] == "feed_in_peak_step_1"
+    assert rates[1]["unit_desc"] == "c/kWh"
+    assert rates[1]["effective_rate"] == pytest.approx(-10.0)
+    assert rates[1]["gst_included"] is False
+    assert rates[2]["slug"] == "free_usage_step_1"
+    assert rates[2]["effective_rate"] == pytest.approx(0.0)
+    assert rates[2]["gst_included"] is False
 
 
 def test_parse_covau_datetime_month_first() -> None:
@@ -212,5 +313,25 @@ def test_get_usage_daily_uses_provided_end_date() -> None:
     assert session.calls[0]["params"] == {
         "seqProductItemId": "100001",
         "startDate": "2026-12-04",
+        "endDate": "2026-12-14",
+    }
+
+
+def test_get_usage_daily_uses_explicit_start_date() -> None:
+    session = _FakeSession([_FakeResponse(status=200, json_data=[])])
+    client = CovauClient(session=session)  # type: ignore[arg-type]
+
+    asyncio.run(
+        client.get_usage_daily(
+            "100001",
+            start_date=date(2026, 12, 3),
+            end_date=date(2026, 12, 14),
+        )
+    )
+
+    assert len(session.calls) == 1
+    assert session.calls[0]["params"] == {
+        "seqProductItemId": "100001",
+        "startDate": "2026-12-03",
         "endDate": "2026-12-14",
     }

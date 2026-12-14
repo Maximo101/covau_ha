@@ -97,6 +97,37 @@ def test_coordinator_invalid_credentials_triggers_reauth_without_retry() -> None
     assert client.authenticate.await_count == 1
 
 
+def test_coordinator_caches_customer_and_rate_details() -> None:
+    client = _make_client()
+    client.get_rate_details.return_value = {
+        "siteDetails": {"tcoDesc": "Test Plan"},
+        "pricings": [
+            {
+                "usageDesc": "Daily Supply Charge",
+                "unitDesc": "c/Day",
+                "unitRate": "100.00",
+                "unitRateIncGst": "110.000",
+                "startDate": "01/08/2026",
+                "endDate": None,
+            }
+        ],
+    }
+    coordinator = CovauCoordinator(HomeAssistant(), _make_entry(), client=client)
+
+    first = asyncio.run(coordinator._async_update_data())
+    second = asyncio.run(coordinator._async_update_data())
+
+    assert client.get_customer.await_count == 1
+    assert client.get_rate_details.await_count == 1
+    assert client.get_usage_summary.await_count == 2
+    assert client.get_usage_daily.await_count == 2
+    assert len(first["services"]["100001"]["rates"]) == 1
+    assert len(second["services"]["100001"]["rates"]) == 1
+    assert "usage_period" in second["services"]["100001"]
+    assert "start_date" in second["services"]["100001"]["usage_period"]
+    assert "end_date" in second["services"]["100001"]["usage_period"]
+
+
 def test_coordinator_network_error_raises_update_failed() -> None:
     client = _make_client()
     client.get_customer.side_effect = CovauApiError("connection reset")

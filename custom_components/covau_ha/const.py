@@ -15,6 +15,7 @@ DEFAULT_USAGE_DAYS = 31
 REQUEST_TIMEOUT = 30
 
 ACCOUNT_UPDATE_INTERVAL = timedelta(minutes=30)
+RATE_DETAILS_UPDATE_INTERVAL = timedelta(hours=12)
 
 # Session cookies set on /wp-json/covau/v1/login. aiohttp's cookie jar
 # carries these automatically once set - listed here for reference
