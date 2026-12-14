@@ -44,6 +44,8 @@ Click **Configure** on the CovaU HA integration entry to customise:
 
 ## Historical Charts & Energy Dashboard
 
+![CovaU Daily Usage Breakdown](docs/usage.png)
+
 When **Historical Long-Term Statistics import** is enabled, CovaU HA imports finalised usage per tariff tier as external Home Assistant Long-Term Statistics (`covau_ha:<service_id>_peak`, `covau_ha:<service_id>_off_peak`, `covau_ha:<service_id>_off_peak_ev`, `covau_ha:<service_id>_off_peak_free`, and `covau_ha:<service_id>_standard_fit`).
 
 - **Energy Dashboard:** In **Settings → Dashboards → Energy**, add the consumption statistics (`Peak Usage`, `Off-Peak Usage`, `EV Off-Peak Usage`, `Free Usage`) under **Grid consumption** and `Standard FiT` under **Return to grid**.
