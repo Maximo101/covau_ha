@@ -26,13 +26,20 @@ def test_diagnostics_redacts_sensitive_fields() -> None:
             "customerName": "Synthetic Person",
             "emailAddress": "person@example.invalid",
             "mobileNo": "0400000000",
+            "sites": [{"siteId": "999001", "siteIdentifier": "NMI1234567"}],
         },
         "services": {
             "100001": {
+                "account": {
+                    "id": "100001",
+                    "code": "",
+                    "text": "POWER - 123 Synthetic St SUBURB",
+                },
                 "usage_summary": {
                     "siteId": "999001",
+                    "seqProductItemId": "100001",
                     "unitsPerDay": 25.0,
-                }
+                },
             }
         },
         "last_update": 1700000000.0,
@@ -47,12 +54,16 @@ def test_diagnostics_redacts_sensitive_fields() -> None:
     assert diag["coordinator"]["data"]["customer"]["customerName"] == "**REDACTED**"
     assert diag["coordinator"]["data"]["customer"]["emailAddress"] == "**REDACTED**"
     assert (
-        diag["coordinator"]["data"]["services"]["100001"]["usage_summary"]["siteId"]
+        diag["coordinator"]["data"]["customer"]["sites"][0]["siteIdentifier"]
         == "**REDACTED**"
     )
-    assert (
-        diag["coordinator"]["data"]["services"]["100001"]["usage_summary"][
-            "unitsPerDay"
-        ]
-        == 25.0
-    )
+
+    services = diag["coordinator"]["data"]["services"]
+    assert "100001" not in services
+    assert "service_1" in services
+    svc = services["service_1"]
+    assert svc["account"]["id"] == "**REDACTED**"
+    assert svc["account"]["text"] == "**REDACTED**"
+    assert svc["usage_summary"]["siteId"] == "**REDACTED**"
+    assert svc["usage_summary"]["seqProductItemId"] == "**REDACTED**"
+    assert svc["usage_summary"]["unitsPerDay"] == 25.0

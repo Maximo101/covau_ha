@@ -88,6 +88,7 @@ def _ensure_homeassistant_stubs() -> None:
     ha_helpers = _make_mod("homeassistant.helpers")
     ha_aiohttp = _make_mod("homeassistant.helpers.aiohttp_client")
     ha_device_reg = _make_mod("homeassistant.helpers.device_registry")
+    ha_entity_reg = _make_mod("homeassistant.helpers.entity_registry")
     ha_entity_plat = _make_mod("homeassistant.helpers.entity_platform")
     ha_update_coord = _make_mod("homeassistant.helpers.update_coordinator")
     ha_components = _make_mod("homeassistant.components")
@@ -101,6 +102,8 @@ def _ensure_homeassistant_stubs() -> None:
     ha.core = ha_core  # type: ignore[attr-defined]
     ha.exceptions = ha_exceptions  # type: ignore[attr-defined]
     ha.helpers = ha_helpers  # type: ignore[attr-defined]
+    ha_helpers.device_registry = ha_device_reg  # type: ignore[attr-defined]
+    ha_helpers.entity_registry = ha_entity_reg  # type: ignore[attr-defined]
     ha.components = ha_components  # type: ignore[attr-defined]
     ha.util = ha_util  # type: ignore[attr-defined]
     ha_util.dt = ha_dt  # type: ignore[attr-defined]
@@ -162,6 +165,9 @@ def _ensure_homeassistant_stubs() -> None:
         model: str | None = None
 
     ha_device_reg.DeviceInfo = DeviceInfo  # type: ignore[attr-defined]
+    ha_device_reg.async_get = lambda hass: None  # type: ignore[attr-defined]
+    ha_entity_reg.async_get = lambda hass: None  # type: ignore[attr-defined]
+    ha_entity_reg.async_entries_for_device = lambda *args, **kwargs: []  # type: ignore[attr-defined]
     ha_entity_plat.AddEntitiesCallback = Any  # type: ignore[attr-defined]
 
     class UpdateFailed(Exception):

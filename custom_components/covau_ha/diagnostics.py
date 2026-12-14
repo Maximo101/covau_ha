@@ -10,6 +10,34 @@ from . import CovauConfigEntry
 from .api import redact_sensitive
 
 
+def _redact_coordinator_data(raw_data: dict[str, Any]) -> dict[str, Any]:
+    """Redact sensitive fields, service IDs, and addresses from coordinator data."""
+    redacted = redact_sensitive(raw_data)
+    if not isinstance(redacted, dict):
+        return {}
+
+    raw_services = redacted.get("services")
+    if isinstance(raw_services, dict):
+        anonymised_services: dict[str, Any] = {}
+        for idx, service in enumerate(raw_services.values(), start=1):
+            if isinstance(service, dict):
+                service_copy = dict(service)
+                account = service_copy.get("account")
+                if isinstance(account, dict):
+                    account_copy = dict(account)
+                    if "id" in account_copy:
+                        account_copy["id"] = "**REDACTED**"
+                    if "text" in account_copy:
+                        account_copy["text"] = "**REDACTED**"
+                    service_copy["account"] = account_copy
+                anonymised_services[f"service_{idx}"] = service_copy
+            else:
+                anonymised_services[f"service_{idx}"] = service
+        redacted["services"] = anonymised_services
+
+    return redacted
+
+
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: CovauConfigEntry
 ) -> dict[str, Any]:
@@ -29,6 +57,6 @@ async def async_get_config_entry_diagnostics(
             "last_update_success": coordinator.last_update_success,
             "last_update": raw_data.get("last_update"),
             "service_count": len(services) if isinstance(services, dict) else 0,
-            "data": redact_sensitive(raw_data),
+            "data": _redact_coordinator_data(raw_data),
         },
     }

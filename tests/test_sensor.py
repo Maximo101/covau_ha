@@ -58,7 +58,7 @@ def _make_coordinator_and_entry() -> tuple[MagicMock, ConfigEntry]:
     return coordinator, entry
 
 
-def test_sensor_device_info_per_service() -> None:
+def test_sensor_device_info_per_service_hides_address_and_tco_blurb() -> None:
     coordinator, entry = _make_coordinator_and_entry()
     sensor = CovauCycleUsageTotalSensor(coordinator, entry, "100001")
 
@@ -66,8 +66,21 @@ def test_sensor_device_info_per_service() -> None:
     info = sensor.device_info
     assert info.identifiers == {(DOMAIN, "entry_1_100001")}
     assert info.manufacturer == "CovaU"
-    assert info.name == "CovaU POWER - 1 Test St"
-    assert info.model == "Test Freedom Plan"
+    assert info.name == "CovaU Power"
+    assert info.model == "Electricity"
+    assert "Test St" not in (info.name or "")
+
+
+def test_sensor_device_info_numbers_multiple_same_type_services() -> None:
+    coordinator, entry = _make_coordinator_and_entry()
+    coordinator.data["services"]["100002"] = {
+        "account": {"id": "100002", "text": "POWER - 2 Another St"},
+    }
+    first = CovauCycleUsageTotalSensor(coordinator, entry, "100001")
+    second = CovauCycleUsageTotalSensor(coordinator, entry, "100002")
+
+    assert first.device_info.name == "CovaU Power 1"
+    assert second.device_info.name == "CovaU Power 2"
 
 
 def test_sensor_classes_and_units() -> None:

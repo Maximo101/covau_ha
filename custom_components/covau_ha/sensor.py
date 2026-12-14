@@ -21,6 +21,21 @@ from .coordinator import CovauCoordinator
 
 CURRENCY_AUD = "AUD"
 
+_SERVICE_TYPE_MAP: dict[str, tuple[str, str]] = {
+    "power": ("Power", "Electricity"),
+    "electricity": ("Power", "Electricity"),
+    "elec": ("Power", "Electricity"),
+    "gas": ("Gas", "Gas"),
+    "water": ("Water", "Water"),
+}
+
+
+def _service_display_info(account: dict[str, Any]) -> tuple[str, str]:
+    """Return a clean (label, model) tuple derived from account type without PII."""
+    raw_text = str(account.get("text") or "").strip()
+    prefix = raw_text.split("-", 1)[0].strip().lower() if raw_text else ""
+    return _SERVICE_TYPE_MAP.get(prefix, ("Energy Service", "Energy Service"))
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -109,25 +124,24 @@ class CovauServiceSensorBase(CovauSensorBase):
     def device_info(self) -> DeviceInfo:
         """Return a dedicated Home Assistant device per CovaU service."""
         account = self._service.get("account") or {}
-        service_label = str(account.get("text") or "").strip()
-        device_name = (
-            f"CovaU {service_label}"
-            if service_label
-            else f"{self._entry.title} ({self._seq_product_item_id})"
-        )
-        rate_details = self._service.get("rate_details") or {}
-        site_details = (
-            rate_details.get("siteDetails")
-            if isinstance(rate_details, dict)
-            else None
-        )
-        model = (
-            str(site_details.get("tcoDesc")).strip()
-            if isinstance(site_details, dict) and site_details.get("tcoDesc")
-            else "Energy Service"
-        )
+        label, model = _service_display_info(account)
+
+        services = (self.coordinator.data or {}).get("services") or {}
+        same_type_ids = [
+            service_id
+            for service_id, svc in services.items()
+            if _service_display_info((svc or {}).get("account") or {})[0] == label
+        ]
+        if len(same_type_ids) > 1 and self._seq_product_item_id in same_type_ids:
+            index = same_type_ids.index(self._seq_product_item_id) + 1
+            device_name = f"CovaU {label} {index}"
+        else:
+            device_name = f"CovaU {label}"
+
         return DeviceInfo(
-            identifiers={(DOMAIN, f"{self._entry.entry_id}_{self._seq_product_item_id}")},
+            identifiers={
+                (DOMAIN, f"{self._entry.entry_id}_{self._seq_product_item_id}")
+            },
             name=device_name,
             manufacturer="CovaU",
             model=model,

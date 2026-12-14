@@ -46,6 +46,8 @@ SENSITIVE_KEYS = {
     "siteAddress",
     "siteId",
     "site_id",
+    "siteIdentifier",
+    "seqProductItemId",
     "nmi",
     "NMI",
     "mirn",

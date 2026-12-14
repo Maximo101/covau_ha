@@ -5,12 +5,32 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 
+from .const import DOMAIN
 from .coordinator import CovauCoordinator
 
 type CovauConfigEntry = ConfigEntry[CovauCoordinator]
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
+
+
+def _async_cleanup_legacy_device(
+    hass: HomeAssistant, entry: CovauConfigEntry
+) -> None:
+    """Remove the old single-account device once its entities have migrated."""
+    device_registry = dr.async_get(hass)
+    legacy_device = device_registry.async_get_device(
+        identifiers={(DOMAIN, entry.entry_id)}
+    )
+    if legacy_device is None:
+        return
+
+    entity_registry = er.async_get(hass)
+    if not er.async_entries_for_device(
+        entity_registry, legacy_device.id, include_disabled_entities=True
+    ):
+        device_registry.async_remove_device(legacy_device.id)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: CovauConfigEntry) -> bool:
@@ -20,6 +40,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: CovauConfigEntry) -> boo
 
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    _async_cleanup_legacy_device(hass, entry)
     return True
 
 
