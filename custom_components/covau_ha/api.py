@@ -200,16 +200,40 @@ def parse_rate_details(
     return parsed
 
 
+def normalize_usage_category(raw_category: Any) -> str | None:
+    """Normalise a CovaU usage category string into a canonical key.
+
+    Mirrors the normalizeCategory() helper in the Usage Details portal JS
+    while keeping multi-tier off-peak categories ("Off Peak - EV",
+    "Off Peak - Free") distinct.
+    """
+    category = "".join(
+        ch for ch in str(raw_category or "").lower() if ch.isalnum()
+    )
+    if category == "peak":
+        return "peak"
+    if category == "offpeak":
+        return "off_peak"
+    if category in ("offpeakev", "evoffpeak"):
+        return "off_peak_ev"
+    if category in ("offpeakfree", "freeusage"):
+        return "off_peak_free"
+    if category == "standardfit":
+        return "standard_fit"
+    if category == "daily":
+        return "daily"
+    return None
+
+
 def build_daily_usage_summary(
     readings: list[dict[str, Any]] | None,
 ) -> dict[str, float | None]:
     """Sum readValue/netAmount by category for a set of usage/daily readings.
 
-    Categories are normalised to lowercase-alnum before matching, mirroring
-    the normalizeCategory() function in the Usage Details page JS, so
-    "Off-Peak", "OffPeak", "Off Peak" collapse to the same key, while
-    multi-tier plans ("Off Peak - EV", "Off Peak - Free") are tracked
-    separately so they are not silently dropped.
+    Categories are normalised via normalize_usage_category() so "Off-Peak",
+    "OffPeak", and "Off Peak" collapse to the same key, while multi-tier
+    plans ("Off Peak - EV", "Off Peak - Free") are tracked separately so
+    they are not silently dropped.
 
     When CovaU omits netAmount (returns null for every reading in a category),
     the corresponding cost total is returned as None rather than a misleading
@@ -238,11 +262,7 @@ def build_daily_usage_summary(
         for reading in readings:
             if not isinstance(reading, dict):
                 continue
-            category = "".join(
-                ch
-                for ch in str(reading.get("category") or "").lower()
-                if ch.isalnum()
-            )
+            category = normalize_usage_category(reading.get("category"))
             value = _parse_covau_amount(reading.get("readValue")) or 0.0
             cost = _parse_covau_amount(reading.get("netAmount"))
 
@@ -251,22 +271,22 @@ def build_daily_usage_summary(
                 if cost is not None:
                     cost_totals["peak_cost"] += cost
                     has_cost["peak_cost"] = True
-            elif category == "offpeak":
+            elif category == "off_peak":
                 usage_totals["off_peak"] += value
                 if cost is not None:
                     cost_totals["off_peak_cost"] += cost
                     has_cost["off_peak_cost"] = True
-            elif category in ("offpeakev", "evoffpeak"):
+            elif category == "off_peak_ev":
                 usage_totals["off_peak_ev"] += value
                 if cost is not None:
                     cost_totals["off_peak_ev_cost"] += cost
                     has_cost["off_peak_ev_cost"] = True
-            elif category in ("offpeakfree", "freeusage"):
+            elif category == "off_peak_free":
                 usage_totals["off_peak_free"] += value
                 if cost is not None:
                     cost_totals["off_peak_free_cost"] += cost
                     has_cost["off_peak_free_cost"] = True
-            elif category == "standardfit":
+            elif category == "standard_fit":
                 usage_totals["standard_fit"] += value
                 if cost is not None:
                     cost_totals["standard_fit_credit"] += cost

@@ -16,7 +16,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import CovauConfigEntry
-from .const import DOMAIN
+from .const import CONF_GST_INCLUSIVE, DEFAULT_GST_INCLUSIVE, DOMAIN
 from .coordinator import CovauCoordinator
 
 CURRENCY_AUD = "AUD"
@@ -561,11 +561,21 @@ class CovauTariffRateSensor(CovauServiceSensorBase):
         return super().available and self._rate is not None
 
     @property
+    def _prefer_gst_inclusive(self) -> bool:
+        return bool(
+            self._entry.options.get(CONF_GST_INCLUSIVE, DEFAULT_GST_INCLUSIVE)
+        )
+
+    @property
     def native_value(self) -> float | None:
         rate = self._rate
         if rate is None:
             return None
-        return rate.get("effective_rate")
+        if self._prefer_gst_inclusive:
+            inc = rate.get("unit_rate_inc_gst")
+            return inc if inc is not None else rate.get("unit_rate_ex_gst")
+        ex = rate.get("unit_rate_ex_gst")
+        return ex if ex is not None else rate.get("unit_rate_inc_gst")
 
     @property
     def native_unit_of_measurement(self) -> str | None:
@@ -578,12 +588,19 @@ class CovauTariffRateSensor(CovauServiceSensorBase):
         rate = self._rate
         if rate is None:
             return {}
+        if self._prefer_gst_inclusive:
+            gst_included = rate.get("unit_rate_inc_gst") is not None
+        else:
+            gst_included = (
+                rate.get("unit_rate_ex_gst") is None
+                and rate.get("unit_rate_inc_gst") is not None
+            )
         return {
             "usage_desc": rate.get("usage_desc"),
             "unit_desc": rate.get("unit_desc"),
             "unit_rate_ex_gst": rate.get("unit_rate_ex_gst"),
             "unit_rate_inc_gst": rate.get("unit_rate_inc_gst"),
-            "gst_included": rate.get("gst_included"),
+            "gst_included": gst_included,
             "start_date": rate.get("start_date"),
             "end_date": rate.get("end_date"),
         }

@@ -20,15 +20,130 @@ A custom [Home Assistant](https://www.home-assistant.io/) integration that pulls
 | Today's Billing Day | Day number within the current billing cycle (e.g. 12 of 30), whole number | — |
 | Period Peak Usage | Total peak usage over the current billing period | kWh |
 | Period Off-Peak Usage | Total off-peak usage over the current billing period | kWh |
+| Period EV Off-Peak Usage | Total EV off-peak usage over the current billing period *(when on plan)* | kWh |
+| Period Free Usage | Total free off-peak usage over the current billing period *(when on plan)* | kWh |
 | Period Standard FiT | Total standard feed-in (solar export) over the current billing period | kWh |
 | Period Peak Cost | Total peak cost over the current billing period | AUD |
 | Period Off-Peak Cost | Total off-peak cost over the current billing period | AUD |
 | Period Standard FiT Credit | Total solar export credit over the current billing period (negative-or-zero) | AUD |
 | Period Supply Charge Cost | Total supply charge cost over the current billing period | AUD |
+| Tariff *(dynamic per plan)* | Current tariff rates (e.g. Daily Supply Charge, Peak, Off-Peak, EV Off-Peak, Free Usage, Feed-in) | c/kWh or c/Day |
 
-The **Today's Billing Day** sensor also exposes `period_days`, `last_invoice_date`, `next_invoice_date`, `warning_message`, and `usage_message` as extra attributes.
+The **Today's Billing Day** sensor also exposes `period_days`, `last_invoice_date`, `next_invoice_date`, `period_start_date`, `period_end_date`, `warning_message`, and `usage_message` as extra attributes.
 
 The **Current Cycle Usage** sensor also exposes `billing_cycle_day_counter` as an extra attribute — see [Known limitations](#known-limitations) for why this can lag the usage total by roughly a day.
+
+## Options
+
+Click **Configure** on the CovaU HA integration entry to customise:
+
+- **Polling interval** (15–1440 minutes, default `30`).
+- **Display tariff rates including GST** (default enabled; disable to show GST-exclusive rates where available).
+- **Historical Long-Term Statistics import** (`Hourly` default, `Daily`, or `Disabled`).
+- **Initial hourly backfill window** (1–31 finalised days, default `14`).
+
+## Historical Charts & Energy Dashboard
+
+When **Historical Long-Term Statistics import** is enabled, CovaU HA imports finalised usage per tariff tier as external Home Assistant Long-Term Statistics (`covau_ha:<service_id>_peak`, `covau_ha:<service_id>_off_peak`, `covau_ha:<service_id>_off_peak_ev`, `covau_ha:<service_id>_off_peak_free`, and `covau_ha:<service_id>_standard_fit`).
+
+- **Energy Dashboard:** In **Settings → Dashboards → Energy**, add the consumption statistics (`Peak Usage`, `Off-Peak Usage`, `EV Off-Peak Usage`, `Free Usage`) under **Grid consumption** and `Standard FiT` under **Return to grid**.
+- **Stacked Bar Chart Card (ApexCharts Card, optional):** To reproduce the CovaU portal's exact stacked bar chart with matching colours and daily totals, install **ApexCharts Card** from HACS / Marketplace and use:
+
+```yaml
+type: custom:apexcharts-card
+header:
+  show: true
+  title: CovaU Daily Usage Breakdown
+graph_span: 14d
+span:
+  end: day
+apex_config:
+  chart:
+    stacked: true
+    height: 360
+  plotOptions:
+    bar:
+      columnWidth: 65%
+  xaxis:
+    type: datetime
+    labels:
+      show: true
+      format: d MMM
+      rotate: -45
+      rotateAlways: true
+  tooltip:
+    shared: true
+    intersect: false
+    x:
+      format: ddd d MMM yyyy
+  yaxis:
+    title:
+      text: Consumption (kWh)
+series:
+  - entity: covau_ha:<service_id>_peak
+    name: Peak
+    type: column
+    color: "#152242"
+    statistics:
+      type: change
+      period: day
+      align: start
+  - entity: covau_ha:<service_id>_off_peak
+    name: Off-Peak
+    type: column
+    color: "#f59e0b"
+    statistics:
+      type: change
+      period: day
+      align: start
+  - entity: covau_ha:<service_id>_off_peak_ev
+    name: EV Off-Peak
+    type: column
+    color: "#38bdf8"
+    statistics:
+      type: change
+      period: day
+      align: start
+  - entity: covau_ha:<service_id>_off_peak_free
+    name: Free Usage
+    type: column
+    color: "#1d8cf8"
+    statistics:
+      type: change
+      period: day
+      align: start
+  - entity: covau_ha:<service_id>_standard_fit
+    name: Standard FiT
+    type: column
+    color: "#00a843"
+    statistics:
+      type: change
+      period: day
+      align: start
+```
+
+- **Built-in Bar Chart Card (no custom cards):** Alternatively, use Home Assistant's native **Statistics Graph** card (grouped bars):
+
+```yaml
+type: statistics-graph
+title: CovaU Daily Usage Breakdown
+chart_type: bar
+period: day
+days_to_show: 14
+stat_types:
+  - change
+entities:
+  - entity: covau_ha:<service_id>_peak
+    name: Peak
+  - entity: covau_ha:<service_id>_off_peak
+    name: Off-Peak
+  - entity: covau_ha:<service_id>_off_peak_ev
+    name: EV Off-Peak
+  - entity: covau_ha:<service_id>_off_peak_free
+    name: Free Usage
+  - entity: covau_ha:<service_id>_standard_fit
+    name: Standard FiT
+```
 
 ## Installation
 

@@ -37,6 +37,35 @@
       "wrong_account": "The account number must match the existing CovaU configuration"
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "CovaU HA Options",
+        "description": "Configure polling frequency, tariff rate display, and historical Long-Term Statistics import.",
+        "data": {
+          "scan_interval": "Polling interval (minutes)",
+          "gst_inclusive": "Display tariff rates including GST",
+          "statistics_mode": "Historical Long-Term Statistics import",
+          "statistics_backfill_days": "Initial hourly backfill window (days)"
+        },
+        "data_description": {
+          "scan_interval": "How often to poll the CovaU customer portal (15 to 1440 minutes).",
+          "gst_inclusive": "When disabled, tariff rate sensors display GST-exclusive values where available.",
+          "statistics_mode": "Import finalised historical readings into Home Assistant Long-Term Statistics for the Energy Dashboard and stacked bar charts.",
+          "statistics_backfill_days": "Number of finalised past days to fetch when Hourly statistics import runs for the first time (1 to 31 days)."
+        }
+      }
+    }
+  },
+  "selector": {
+    "statistics_mode": {
+      "options": {
+        "off": "Disabled",
+        "daily": "Daily (from billing-cycle daily totals)",
+        "hourly": "Hourly (aggregated from 5-minute interval data)"
+      }
+    }
+  },
   "entity": {
     "sensor": {
       "cycle_usage_total": {

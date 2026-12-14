@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 import logging
 import time
 from typing import Any
@@ -24,14 +25,78 @@ from .api import (
     resolve_billing_cycle_start,
 )
 from .const import (
-    ACCOUNT_UPDATE_INTERVAL,
     CONF_ACCOUNT_NO,
     CONF_PASSWORD,
+    CONF_SCAN_INTERVAL,
+    CONF_STATISTICS_BACKFILL_DAYS,
+    CONF_STATISTICS_MODE,
+    DEFAULT_SCAN_INTERVAL_MINUTES,
+    DEFAULT_STATISTICS_BACKFILL_DAYS,
+    DEFAULT_STATISTICS_MODE,
     DOMAIN,
+    MAX_SCAN_INTERVAL_MINUTES,
+    MAX_STATISTICS_BACKFILL_DAYS,
+    MIN_SCAN_INTERVAL_MINUTES,
+    MIN_STATISTICS_BACKFILL_DAYS,
     RATE_DETAILS_UPDATE_INTERVAL,
+    STATISTICS_IMPORT_INTERVAL,
+    STATISTICS_MODE_DAILY,
+    STATISTICS_MODE_HOURLY,
+    STATISTICS_MODE_OFF,
+    STATISTICS_MODES,
+)
+from .statistics import (
+    aggregate_daily_readings_by_day,
+    aggregate_interval_readings_by_hour,
+    async_get_latest_statistic_time,
+    async_import_service_statistics,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+_SERVICE_LABEL_MAP: dict[str, str] = {
+    "power": "Power",
+    "electricity": "Power",
+    "elec": "Power",
+    "gas": "Gas",
+    "water": "Water",
+}
+
+
+def _service_label(account: dict[str, Any]) -> str:
+    """Return a clean service label (e.g. 'Power', 'Gas') without PII."""
+    raw_text = str(account.get("text") or "").strip()
+    prefix = raw_text.split("-", 1)[0].strip().lower() if raw_text else ""
+    return _SERVICE_LABEL_MAP.get(prefix, "Energy Service")
+
+
+def _build_device_name(
+    account: dict[str, Any],
+    accounts: list[dict[str, Any]],
+    seq_product_item_id: str,
+) -> str:
+    """Return the clean Home Assistant device name for a service."""
+    label = _service_label(account)
+    same_type_ids = [
+        str(item.get("id") or "")
+        for item in accounts
+        if isinstance(item, dict)
+        and item.get("id")
+        and _service_label(item) == label
+    ]
+    if len(same_type_ids) > 1 and seq_product_item_id in same_type_ids:
+        index = same_type_ids.index(seq_product_item_id) + 1
+        return f"CovaU {label} {index}"
+    return f"CovaU {label}"
+
+
+def _clamp_int(value: Any, default: int, minimum: int, maximum: int) -> int:
+    """Parse an integer option clamped to [minimum, maximum]."""
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(maximum, parsed))
 
 
 class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -45,12 +110,32 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         client: CovauClient | None = None,
     ) -> None:
         """Initialise the coordinator."""
+        options = getattr(entry, "options", None) or {}
+        scan_minutes = _clamp_int(
+            options.get(CONF_SCAN_INTERVAL),
+            DEFAULT_SCAN_INTERVAL_MINUTES,
+            MIN_SCAN_INTERVAL_MINUTES,
+            MAX_SCAN_INTERVAL_MINUTES,
+        )
+        raw_mode = str(
+            options.get(CONF_STATISTICS_MODE, DEFAULT_STATISTICS_MODE)
+        ).lower()
+        self.statistics_mode = (
+            raw_mode if raw_mode in STATISTICS_MODES else DEFAULT_STATISTICS_MODE
+        )
+        self.statistics_backfill_days = _clamp_int(
+            options.get(CONF_STATISTICS_BACKFILL_DAYS),
+            DEFAULT_STATISTICS_BACKFILL_DAYS,
+            MIN_STATISTICS_BACKFILL_DAYS,
+            MAX_STATISTICS_BACKFILL_DAYS,
+        )
+
         super().__init__(
             hass,
             _LOGGER,
             config_entry=entry,
             name=DOMAIN,
-            update_interval=ACCOUNT_UPDATE_INTERVAL,
+            update_interval=timedelta(minutes=scan_minutes),
         )
 
         self.entry = entry
@@ -62,6 +147,7 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._customer: dict[str, Any] | None = None
         self._customer_loaded = False
         self._rate_details_cache: dict[str, tuple[float, dict[str, Any] | None]] = {}
+        self._last_stats_import: dict[str, tuple[float, dict[str, Any]]] = {}
 
     async def async_shutdown(self) -> None:
         """Close resources."""
@@ -112,6 +198,101 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._rate_details_cache[seq_product_item_id] = (now_monotonic, rate_details)
         return rate_details
 
+    async def _maybe_import_statistics(
+        self,
+        *,
+        seq_product_item_id: str,
+        device_name: str,
+        daily_readings: list[dict[str, Any]] | None,
+        today: date,
+        now_monotonic: float,
+    ) -> dict[str, Any]:
+        """Import historical Long-Term Statistics at most every 6 hours."""
+        if self.statistics_mode == STATISTICS_MODE_OFF:
+            return {"mode": STATISTICS_MODE_OFF, "points_imported": 0}
+
+        cached = self._last_stats_import.get(seq_product_item_id)
+        if (
+            cached is not None
+            and (now_monotonic - cached[0])
+            < STATISTICS_IMPORT_INTERVAL.total_seconds()
+        ):
+            return cached[1]
+
+        now_local = dt_util.now()
+        local_tz = now_local.tzinfo or dt_util.DEFAULT_TIME_ZONE
+        imported_points = 0
+
+        try:
+            if self.statistics_mode == STATISTICS_MODE_DAILY:
+                buckets = aggregate_daily_readings_by_day(
+                    daily_readings, local_tz, cutoff_date=today
+                )
+            elif self.statistics_mode == STATISTICS_MODE_HOURLY:
+                default_start = today - timedelta(days=self.statistics_backfill_days)
+                latest_utc = await async_get_latest_statistic_time(
+                    self.hass, seq_product_item_id
+                )
+                if latest_utc is not None:
+                    latest_local = latest_utc.astimezone(local_tz)
+                    # Start on latest_local.date() so the NEM day boundary
+                    # (00:00-00:55 local during AEDT) is always complete.
+                    start_day = max(default_start, latest_local.date())
+                else:
+                    start_day = default_start
+
+                end_day = today - timedelta(days=1)
+                interval_rows: list[dict[str, Any]] = []
+                cursor = start_day
+                while cursor <= end_day:
+                    try:
+                        day_rows = await self.client.get_usage_interval(
+                            seq_product_item_id, cursor
+                        )
+                    except CovauSessionExpired:
+                        raise
+                    except CovauApiError as err:
+                        _LOGGER.warning(
+                            "Failed to fetch CovaU interval usage for %s: %s",
+                            cursor.isoformat(),
+                            err,
+                        )
+                        day_rows = None
+                    if isinstance(day_rows, list):
+                        interval_rows.extend(day_rows)
+                    cursor += timedelta(days=1)
+
+                buckets = aggregate_interval_readings_by_hour(
+                    interval_rows, local_tz, cutoff_date=today
+                )
+            else:
+                buckets = {}
+
+            imported_points = await async_import_service_statistics(
+                self.hass,
+                seq_product_item_id=seq_product_item_id,
+                device_name=device_name,
+                buckets_by_category=buckets,
+            )
+        except CovauSessionExpired:
+            raise
+        except Exception as err:  # noqa: BLE001 - stats import must not break polling.
+            _LOGGER.warning(
+                "CovaU long-term statistics import failed (non-fatal): %s", err
+            )
+            return {
+                "mode": self.statistics_mode,
+                "points_imported": 0,
+            }
+
+        summary = {
+            "mode": self.statistics_mode,
+            "last_import": time.time(),
+            "points_imported": imported_points,
+        }
+        self._last_stats_import[seq_product_item_id] = (now_monotonic, summary)
+        return summary
+
     async def _fetch_all(self) -> dict[str, Any]:
         await self._ensure_authenticated()
 
@@ -148,6 +329,14 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 start_date=cycle_start,
                 end_date=today,
             )
+            device_name = _build_device_name(account, accounts, seq_product_item_id)
+            stats_summary = await self._maybe_import_statistics(
+                seq_product_item_id=seq_product_item_id,
+                device_name=device_name,
+                daily_readings=daily_readings,
+                today=today,
+                now_monotonic=now_monotonic,
+            )
 
             services[seq_product_item_id] = {
                 "account": account,
@@ -159,6 +348,7 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "end_date": today.isoformat(),
                 },
                 "daily_usage_totals": build_daily_usage_summary(daily_readings),
+                "statistics": stats_summary,
             }
 
         return {

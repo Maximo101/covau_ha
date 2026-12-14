@@ -10,7 +10,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfEnergy
 from homeassistant.core import HomeAssistant
 
-from custom_components.covau_ha.const import DOMAIN
+from custom_components.covau_ha.const import CONF_GST_INCLUSIVE, DOMAIN
 from custom_components.covau_ha.sensor import (
     CURRENCY_AUD,
     CovauBillingCycleDaySensor,
@@ -205,3 +205,34 @@ def test_setup_entry_adds_tariff_and_multitier_sensors() -> None:
     assert by_slug["feed_in_peak_step_1"].native_value == -10.0
     assert by_slug["feed_in_peak_step_1"].native_unit_of_measurement == "c/kWh"
     assert by_slug["feed_in_peak_step_1"].extra_state_attributes["gst_included"] is False
+
+
+def test_tariff_rate_sensor_respects_gst_exclusive_option() -> None:
+    coordinator, entry = _make_coordinator_and_entry()
+    entry.options = {CONF_GST_INCLUSIVE: False}
+    coordinator.data["services"]["100001"]["rates"] = [
+        {
+            "slug": "peak_usage_step_1",
+            "usage_desc": "Peak Usage - Step 1",
+            "unit_desc": "c/kWh",
+            "unit_rate_ex_gst": 38.18,
+            "unit_rate_inc_gst": 41.998,
+            "effective_rate": 41.998,
+            "gst_included": True,
+            "start_date": "01/08/2026",
+            "end_date": None,
+        }
+    ]
+
+    sensor = CovauTariffRateSensor(
+        coordinator,
+        entry,
+        "100001",
+        "peak_usage_step_1",
+        "Peak Usage - Step 1",
+        "c/kWh",
+    )
+
+    assert sensor.native_value == 38.18
+    assert sensor.extra_state_attributes["gst_included"] is False
+    assert sensor.extra_state_attributes["unit_rate_inc_gst"] == 41.998

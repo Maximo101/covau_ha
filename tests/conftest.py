@@ -130,6 +130,7 @@ def _ensure_homeassistant_stubs() -> None:
     ha_config_entries.ConfigEntry = ConfigEntry  # type: ignore[attr-defined]
     ha_config_entries.ConfigFlow = object  # type: ignore[attr-defined]
     ha_config_entries.ConfigFlowResult = dict  # type: ignore[attr-defined]
+    ha_config_entries.OptionsFlow = object  # type: ignore[attr-defined]
 
     class Platform(StrEnum):
         SENSOR = "sensor"
@@ -144,6 +145,7 @@ def _ensure_homeassistant_stubs() -> None:
         """Stub HomeAssistant."""
 
     ha_core.HomeAssistant = HomeAssistant  # type: ignore[attr-defined]
+    ha_core.callback = lambda func: func  # type: ignore[attr-defined]
 
     class ConfigEntryAuthFailed(Exception):
         """Stub ConfigEntryAuthFailed."""
@@ -223,6 +225,7 @@ def _ensure_homeassistant_stubs() -> None:
     ha_sensor.SensorStateClass = SensorStateClass  # type: ignore[attr-defined]
     ha_sensor.SensorEntity = SensorEntity  # type: ignore[attr-defined]
 
+    ha_dt.DEFAULT_TIME_ZONE = timezone.utc  # type: ignore[attr-defined]
     ha_dt.now = lambda: datetime(2026, 12, 14, 12, 0, 0, tzinfo=timezone.utc)  # type: ignore[attr-defined]
 
 

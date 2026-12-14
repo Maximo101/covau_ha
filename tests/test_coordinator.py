@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -18,15 +19,27 @@ from custom_components.covau_ha.api import (
     CovauAuthError,
     CovauSessionExpired,
 )
-from custom_components.covau_ha.const import CONF_ACCOUNT_NO, CONF_PASSWORD
+from custom_components.covau_ha.const import (
+    CONF_ACCOUNT_NO,
+    CONF_PASSWORD,
+    CONF_SCAN_INTERVAL,
+    CONF_STATISTICS_BACKFILL_DAYS,
+    CONF_STATISTICS_MODE,
+    STATISTICS_MODE_DAILY,
+    STATISTICS_MODE_HOURLY,
+    STATISTICS_MODE_OFF,
+)
 from custom_components.covau_ha.coordinator import CovauCoordinator
 
 
-def _make_entry() -> ConfigEntry:
+def _make_entry(options: dict[str, Any] | None = None) -> ConfigEntry:
     return ConfigEntry(
         entry_id="entry_test_1",
         title="CovaU (SYNTH001)",
         data={CONF_ACCOUNT_NO: "SYNTH001", CONF_PASSWORD: "secret"},
+        options=options
+        if options is not None
+        else {CONF_STATISTICS_MODE: STATISTICS_MODE_OFF},
     )
 
 
@@ -135,3 +148,45 @@ def test_coordinator_network_error_raises_update_failed() -> None:
 
     with pytest.raises(UpdateFailed, match="Unable to fetch CovaU data"):
         asyncio.run(coordinator._async_update_data())
+
+
+def test_coordinator_respects_options_and_throttles_hourly_stats() -> None:
+    client = _make_client()
+    client.get_usage_interval.return_value = [
+        {
+            "category": "Peak",
+            "readDatetime": "12/13/2026 17:00:00",
+            "readValue": "1.2500",
+        }
+    ]
+    entry = _make_entry(
+        options={
+            CONF_SCAN_INTERVAL: 60,
+            CONF_STATISTICS_MODE: STATISTICS_MODE_HOURLY,
+            CONF_STATISTICS_BACKFILL_DAYS: 2,
+        }
+    )
+    coordinator = CovauCoordinator(HomeAssistant(), entry, client=client)
+
+    assert coordinator.update_interval == timedelta(minutes=60)
+    assert coordinator.statistics_mode == STATISTICS_MODE_HOURLY
+    assert coordinator.statistics_backfill_days == 2
+
+    first = asyncio.run(coordinator._async_update_data())
+    second = asyncio.run(coordinator._async_update_data())
+
+    # 2 finalised days fetched once, then throttled for 6 hours on the second poll
+    assert client.get_usage_interval.await_count == 2
+    assert first["services"]["100001"]["statistics"]["mode"] == STATISTICS_MODE_HOURLY
+    assert second["services"]["100001"]["statistics"]["mode"] == STATISTICS_MODE_HOURLY
+
+
+def test_coordinator_daily_stats_mode_uses_no_interval_calls() -> None:
+    client = _make_client()
+    entry = _make_entry(options={CONF_STATISTICS_MODE: STATISTICS_MODE_DAILY})
+    coordinator = CovauCoordinator(HomeAssistant(), entry, client=client)
+
+    data = asyncio.run(coordinator._async_update_data())
+
+    assert client.get_usage_interval.await_count == 0
+    assert data["services"]["100001"]["statistics"]["mode"] == STATISTICS_MODE_DAILY

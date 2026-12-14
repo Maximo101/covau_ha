@@ -33,12 +33,20 @@ def _async_cleanup_legacy_device(
         device_registry.async_remove_device(legacy_device.id)
 
 
+async def _async_update_listener(
+    hass: HomeAssistant, entry: CovauConfigEntry
+) -> None:
+    """Reload the integration when options are updated."""
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: CovauConfigEntry) -> bool:
     """Set up CovaU HA from a config entry."""
     coordinator = CovauCoordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
 
     entry.runtime_data = coordinator
+    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _async_cleanup_legacy_device(hass, entry)
     return True

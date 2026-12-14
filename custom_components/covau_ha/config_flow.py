@@ -8,12 +8,35 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
+from homeassistant.core import callback
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
 from .api import CovauApiError, CovauAuthError, CovauClient
-from .const import CONF_ACCOUNT_NO, CONF_PASSWORD, DOMAIN
+from .const import (
+    CONF_ACCOUNT_NO,
+    CONF_GST_INCLUSIVE,
+    CONF_PASSWORD,
+    CONF_SCAN_INTERVAL,
+    CONF_STATISTICS_BACKFILL_DAYS,
+    CONF_STATISTICS_MODE,
+    DEFAULT_GST_INCLUSIVE,
+    DEFAULT_SCAN_INTERVAL_MINUTES,
+    DEFAULT_STATISTICS_BACKFILL_DAYS,
+    DEFAULT_STATISTICS_MODE,
+    DOMAIN,
+    MAX_SCAN_INTERVAL_MINUTES,
+    MAX_STATISTICS_BACKFILL_DAYS,
+    MIN_SCAN_INTERVAL_MINUTES,
+    MIN_STATISTICS_BACKFILL_DAYS,
+    STATISTICS_MODES,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -147,4 +170,91 @@ class CovauConfigFlow(ConfigFlow, domain=DOMAIN):
                 }
             ),
             errors=errors,
+        )
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> CovauOptionsFlow:
+        """Return the options flow for this handler."""
+        return CovauOptionsFlow()
+
+
+class CovauOptionsFlow(OptionsFlow):
+    """Handle options for CovaU HA."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Manage CovaU HA options."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="",
+                data={
+                    CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL]),
+                    CONF_GST_INCLUSIVE: bool(user_input[CONF_GST_INCLUSIVE]),
+                    CONF_STATISTICS_MODE: str(user_input[CONF_STATISTICS_MODE]),
+                    CONF_STATISTICS_BACKFILL_DAYS: int(
+                        user_input[CONF_STATISTICS_BACKFILL_DAYS]
+                    ),
+                },
+            )
+
+        options = self.config_entry.options
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_SCAN_INTERVAL,
+                        default=int(
+                            options.get(
+                                CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL_MINUTES
+                            )
+                        ),
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=MIN_SCAN_INTERVAL_MINUTES,
+                            max=MAX_SCAN_INTERVAL_MINUTES,
+                            step=5,
+                            unit_of_measurement="min",
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_GST_INCLUSIVE,
+                        default=bool(
+                            options.get(CONF_GST_INCLUSIVE, DEFAULT_GST_INCLUSIVE)
+                        ),
+                    ): selector.BooleanSelector(),
+                    vol.Required(
+                        CONF_STATISTICS_MODE,
+                        default=str(
+                            options.get(CONF_STATISTICS_MODE, DEFAULT_STATISTICS_MODE)
+                        ),
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=list(STATISTICS_MODES),
+                            translation_key="statistics_mode",
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_STATISTICS_BACKFILL_DAYS,
+                        default=int(
+                            options.get(
+                                CONF_STATISTICS_BACKFILL_DAYS,
+                                DEFAULT_STATISTICS_BACKFILL_DAYS,
+                            )
+                        ),
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=MIN_STATISTICS_BACKFILL_DAYS,
+                            max=MAX_STATISTICS_BACKFILL_DAYS,
+                            step=1,
+                            unit_of_measurement="days",
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
+                    ),
+                }
+            ),
         )
