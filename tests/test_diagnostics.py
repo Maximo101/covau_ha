@@ -28,6 +28,24 @@ def test_diagnostics_redacts_sensitive_fields() -> None:
             "mobileNo": "0400000000",
             "sites": [{"siteId": "999001", "siteIdentifier": "NMI1234567"}],
         },
+        "transactions": [
+            {
+                "transId": "9001",
+                "transDesc": "REC9001",
+                "transType": "Receipt",
+                "transDate": "2026-12-04",
+                "amount": -200.0,
+                "descr": "Receipt - BPAY",
+            },
+            {
+                "transId": "9002",
+                "transDesc": "INV9002",
+                "transType": "Invoice",
+                "transDate": "2026-12-03",
+                "amount": 200.0,
+                "descr": "Invoice - 202612/999999",
+            },
+        ],
         "services": {
             "100001": {
                 "account": {
@@ -67,3 +85,9 @@ def test_diagnostics_redacts_sensitive_fields() -> None:
     assert svc["usage_summary"]["siteId"] == "**REDACTED**"
     assert svc["usage_summary"]["seqProductItemId"] == "**REDACTED**"
     assert svc["usage_summary"]["unitsPerDay"] == 25.0
+
+    txs = diag["coordinator"]["data"]["transactions"]
+    assert txs[0]["transId"] == "**REDACTED**"
+    assert txs[0]["descr"] == "Receipt - BPAY"
+    assert txs[1]["transId"] == "**REDACTED**"
+    assert txs[1]["descr"] == "Invoice - **REDACTED**"

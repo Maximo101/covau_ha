@@ -32,8 +32,17 @@ function parseCovauStatId(statId) {
   return null;
 }
 
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 const TIERS = [
-  { key: "peak", label: "Peak", color: "#152242" },
+  { key: "peak", label: "Peak", color: "#152242", darkColor: "#5c7fd6" },
   { key: "off_peak", label: "Off-Peak", color: "#f59e0b" },
   { key: "off_peak_ev", label: "EV Off-Peak", color: "#38bdf8" },
   { key: "off_peak_free", label: "Free Usage", color: "#1d8cf8" },
@@ -63,6 +72,11 @@ function formatDayFull(ms) {
     month: "short",
     year: "numeric",
   });
+}
+
+function localDayKey(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 }
 
 function formatHourShort(ms) {
@@ -131,6 +145,7 @@ class CovauUsageCard extends HTMLElement {
       title: "CovaU Usage Breakdown",
       period: "day",
       days_to_show: 14,
+      hourly_days: 2,
       height: 320,
     };
   }
@@ -140,6 +155,7 @@ class CovauUsageCard extends HTMLElement {
       title: "CovaU Usage Breakdown",
       period: "day",
       days_to_show: 14,
+      hourly_days: 2,
       height: 320,
       service_id: "",
       ...(config || {}),
@@ -150,6 +166,13 @@ class CovauUsageCard extends HTMLElement {
     if (this._hass) {
       this._loadData(true);
     }
+  }
+
+  _tierColor(key) {
+    const tier = TIER_BY_KEY[key];
+    if (!tier) return "#888";
+    const isDark = Boolean(this._hass?.themes?.darkMode);
+    return isDark && tier.darkColor ? tier.darkColor : tier.color;
   }
 
   set hass(hass) {
@@ -226,7 +249,7 @@ class CovauUsageCard extends HTMLElement {
 
     const days =
       this._activePeriod === "hour"
-        ? Math.min(Math.max(Number(this._config.days_to_show) || 2, 1), 7)
+        ? Math.min(Math.max(Number(this._config.hourly_days) || 2, 1), 7)
         : Math.min(Math.max(Number(this._config.days_to_show) || 14, 1), 31);
     const fetchKey = `${this._config.service_id || "auto"}|${this._activePeriod}|${days}`;
     if (!force && fetchKey === this._lastFetchKey && this._buckets.length > 0) {
@@ -330,32 +353,34 @@ class CovauUsageCard extends HTMLElement {
 
   _render() {
     if (!this.shadowRoot) return;
-    const title = this._config.title || "CovaU Usage Breakdown";
+    const title = escapeHtml(this._config.title || "CovaU Usage Breakdown");
 
-    const latestValueForTier = (key) => {
-      for (let i = this._buckets.length - 1; i >= 0; i--) {
-        const v = this._buckets[i].values[key];
-        if (v && v > 0) return v;
+    const totalForTier = (key) => {
+      let sum = 0;
+      for (const bucket of this._buckets) {
+        const v = bucket.values[key];
+        if (v && v > 0) sum += v;
       }
-      return 0;
+      return sum;
     };
 
     const kpiHtml = this._activeTierKeys
       .map((key) => {
         const tier = TIER_BY_KEY[key];
+        const color = this._tierColor(key);
         const hidden = this._hiddenTiers.has(key);
-        const val = latestValueForTier(key);
+        const val = totalForTier(key);
         return `
           <button
             class="kpi-item ${hidden ? "is-hidden" : ""}"
             data-tier="${key}"
-            title="Click to toggle ${tier.label}"
+            title="Click to toggle ${tier.label} (displayed period total)"
           >
-            <div class="kpi-value" style="color:${tier.color}">
+            <div class="kpi-value" style="color:${color}">
               ${val.toFixed(1)}<span class="kpi-unit"> kWh</span>
             </div>
             <div class="kpi-label">
-              <span class="dot" style="background:${tier.color}"></span>
+              <span class="dot" style="background:${color}"></span>
               <span>${tier.label}</span>
             </div>
           </button>
@@ -464,9 +489,18 @@ class CovauUsageCard extends HTMLElement {
           stroke: var(--divider-color, rgba(127, 127, 127, 0.2));
           stroke-width: 1;
         }
+        .day-divider {
+          stroke: var(--divider-color, rgba(127, 127, 127, 0.45));
+          stroke-width: 1;
+          stroke-dasharray: 3 3;
+        }
         .axis-label {
           fill: var(--secondary-text-color);
           font-size: 11px;
+        }
+        .axis-label.day-label {
+          fill: var(--primary-text-color);
+          font-weight: 600;
         }
         .axis-title {
           fill: var(--secondary-text-color);
@@ -544,7 +578,7 @@ class CovauUsageCard extends HTMLElement {
             this._loading && !this._buckets.length
               ? `<div class="status-msg">Loading CovaU usage statistics…</div>`
               : this._error
-                ? `<div class="status-msg">${this._error}</div>`
+                ? `<div class="status-msg">${escapeHtml(this._error)}</div>`
                 : !this._buckets.length
                   ? `<div class="status-msg">No usage data available for the selected period.</div>`
                   : `<div class="svg-host"></div><div class="tooltip"></div>`
@@ -607,13 +641,37 @@ class CovauUsageCard extends HTMLElement {
     const labelStep = Math.max(Math.ceil(n / maxLabels), 1);
 
     const barParts = [];
+    const dividerParts = [];
     const labelParts = [];
 
+    // In Hourly view, always mark every local calendar day boundary so users
+    // can tell which day each group of hourly bars belongs to, even when
+    // labelStep skips 00:00.
+    const dayBoundaryIndices = new Set();
+    if (this._activePeriod === "hour") {
+      let prevDay = null;
+      this._buckets.forEach((bucket, idx) => {
+        const day = localDayKey(bucket.ts);
+        if (day !== prevDay) {
+          dayBoundaryIndices.add(idx);
+          prevDay = day;
+        }
+      });
+    }
+    const minBoundaryGap = Math.max(1, Math.ceil(labelStep / 2));
+
     this._buckets.forEach((bucket, idx) => {
-      const cx = margin.left + slotW * idx + slotW / 2;
+      const slotX = margin.left + slotW * idx;
+      const cx = slotX + slotW / 2;
       const x = cx - barW / 2;
       let cumVal = 0;
       const segs = [];
+
+      if (this._activePeriod === "hour" && idx > 0 && dayBoundaryIndices.has(idx)) {
+        dividerParts.push(
+          `<line class="day-divider" x1="${slotX.toFixed(1)}" x2="${slotX.toFixed(1)}" y1="${margin.top}" y2="${margin.top + plotH}" />`
+        );
+      }
 
       for (const key of visibleTiers) {
         const val = bucket.values[key] || 0;
@@ -622,7 +680,7 @@ class CovauUsageCard extends HTMLElement {
         cumVal += val;
         const yTop = margin.top + plotH - (cumVal / yMax) * plotH;
         const segH = Math.max(yBottom - yTop, 1);
-        const color = TIER_BY_KEY[key].color;
+        const color = this._tierColor(key);
         segs.push(
           `<rect class="bar-seg" x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${segH.toFixed(1)}" fill="${color}" rx="1.5" />`
         );
@@ -631,17 +689,35 @@ class CovauUsageCard extends HTMLElement {
       // Full-height transparent hit area makes hovering narrow bars effortless.
       barParts.push(`
         <g class="bar-group" data-idx="${idx}">
-          <rect x="${(margin.left + slotW * idx).toFixed(1)}" y="${margin.top}" width="${slotW.toFixed(1)}" height="${plotH}" fill="transparent" />
+          <rect x="${slotX.toFixed(1)}" y="${margin.top}" width="${slotW.toFixed(1)}" height="${plotH}" fill="transparent" />
           ${segs.join("")}
         </g>
       `);
 
-      if (idx % labelStep === 0 || idx === n - 1) {
-        const lbl =
-          this._activePeriod === "hour"
-            ? formatHourShort(bucket.ts)
-            : formatDayShort(bucket.ts);
-        const ly = margin.top + plotH + 14;
+      const ly = margin.top + plotH + 14;
+      if (this._activePeriod === "hour") {
+        if (dayBoundaryIndices.has(idx)) {
+          const lbl = formatDayShort(bucket.ts);
+          labelParts.push(
+            `<text class="axis-label day-label" transform="translate(${cx.toFixed(1)}, ${ly}) rotate(-45)" text-anchor="end">${lbl}</text>`
+          );
+        } else if (idx % labelStep === 0 || idx === n - 1) {
+          let nearBoundary = false;
+          for (const bIdx of dayBoundaryIndices) {
+            if (Math.abs(idx - bIdx) <= minBoundaryGap) {
+              nearBoundary = true;
+              break;
+            }
+          }
+          if (!nearBoundary) {
+            const lbl = formatHourShort(bucket.ts);
+            labelParts.push(
+              `<text class="axis-label" transform="translate(${cx.toFixed(1)}, ${ly}) rotate(-45)" text-anchor="end">${lbl}</text>`
+            );
+          }
+        }
+      } else if (idx % labelStep === 0 || idx === n - 1) {
+        const lbl = formatDayShort(bucket.ts);
         labelParts.push(
           `<text class="axis-label" transform="translate(${cx.toFixed(1)}, ${ly}) rotate(-45)" text-anchor="end">${lbl}</text>`
         );
@@ -655,6 +731,7 @@ class CovauUsageCard extends HTMLElement {
       <svg viewBox="0 0 ${width} ${height}" height="${height}">
         <text class="axis-title" transform="translate(${yTitleX}, ${yTitleY.toFixed(1)}) rotate(-90)" text-anchor="middle">Consumption (kWh)</text>
         ${gridParts.join("")}
+        ${dividerParts.join("")}
         ${barParts.join("")}
         ${labelParts.join("")}
       </svg>
@@ -675,10 +752,11 @@ class CovauUsageCard extends HTMLElement {
           if (val <= 0) return "";
           total += val;
           const tier = TIER_BY_KEY[key];
+          const color = this._tierColor(key);
           return `
             <div class="tt-row">
               <span class="tt-left">
-                <span class="dot" style="background:${tier.color}"></span>
+                <span class="dot" style="background:${color}"></span>
                 <span>${tier.label}</span>
               </span>
               <span>${val.toFixed(2)} kWh</span>
@@ -731,6 +809,7 @@ class CovauUsageCardEditor extends HTMLElement {
       title: "CovaU Usage Breakdown",
       period: "day",
       days_to_show: 14,
+      hourly_days: 2,
       height: 320,
       service_id: "",
       ...(config || {}),
@@ -781,7 +860,7 @@ class CovauUsageCardEditor extends HTMLElement {
               ${this._serviceIds
                 .map(
                   (id) =>
-                    `<option value="${id}" ${this._config.service_id === id ? "selected" : ""}>Service ${id}</option>`
+                    `<option value="${escapeHtml(id)}" ${this._config.service_id === id ? "selected" : ""}>Service ${escapeHtml(id)}</option>`
                 )
                 .join("")}
             </select>
@@ -815,7 +894,7 @@ class CovauUsageCardEditor extends HTMLElement {
       <div class="form">
         <label>
           <span>Title</span>
-          <input id="title" type="text" value="${this._config.title || ""}" />
+          <input id="title" type="text" value="${escapeHtml(this._config.title || "")}" />
         </label>
         <label>
           <span>Default View</span>
@@ -825,8 +904,12 @@ class CovauUsageCardEditor extends HTMLElement {
           </select>
         </label>
         <label>
-          <span>Days to Show (1–31)</span>
+          <span>Daily Days to Show (1–31)</span>
           <input id="days_to_show" type="number" min="1" max="31" value="${this._config.days_to_show ?? 14}" />
+        </label>
+        <label>
+          <span>Hourly Days to Show (1–7)</span>
+          <input id="hourly_days" type="number" min="1" max="7" value="${this._config.hourly_days ?? 2}" />
         </label>
         <label>
           <span>Chart Height (px)</span>
@@ -847,6 +930,12 @@ class CovauUsageCardEditor extends HTMLElement {
       ?.addEventListener("change", (e) => {
         const val = Math.min(Math.max(Number(e.target.value) || 14, 1), 31);
         this._emit({ days_to_show: val });
+      });
+    this.shadowRoot
+      .getElementById("hourly_days")
+      ?.addEventListener("change", (e) => {
+        const val = Math.min(Math.max(Number(e.target.value) || 2, 1), 7);
+        this._emit({ hourly_days: val });
       });
     this.shadowRoot.getElementById("height")?.addEventListener("change", (e) => {
       const val = Math.min(Math.max(Number(e.target.value) || 320, 200), 520);

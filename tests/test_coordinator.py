@@ -66,8 +66,33 @@ def _make_client() -> Any:
         "uomCode": "KWh",
     }
     client.get_usage_daily.return_value = [
-        {"category": "Peak", "readValue": "10.0", "netAmount": "4.00"},
+        {
+            "category": "Peak",
+            "readDatetime": "12/13/2026 00:00:00",
+            "readValue": "10.0",
+            "netAmount": "4.00",
+        },
     ]
+    client.get_billing.return_value = {
+        "billCycle": "Actual Reads Only",
+        "customerBalance": "0.0000",
+        "invoiceDate": "03/12/2026",
+        "invoiceDueDate": "22/12/2026",
+        "invoiceAmount": "210.00",
+        "lastReceiptAmount": "210.00",
+        "lastReceiptDate": "04/12/2026",
+    }
+    client.get_transactions.return_value = [
+        {
+            "transId": "9001",
+            "transDesc": "REC9001",
+            "transType": "Receipt",
+            "transDate": "04/12/2026",
+            "amount": "-210.0000",
+            "descr": "Receipt - BPAY",
+        }
+    ]
+    client.refresh_session.return_value = {"success": False}
     return client
 
 
@@ -183,14 +208,67 @@ def test_coordinator_respects_options_and_throttles_hourly_stats() -> None:
 
 def test_coordinator_daily_stats_mode_uses_no_interval_calls() -> None:
     client = _make_client()
-    client.get_usage_interval.return_value = []
+    client.get_usage_interval.return_value = [
+        {
+            "category": "Peak",
+            "readDatetime": "12/13/2026 17:00:00",
+            "readValue": "1.0",
+        }
+    ]
     entry = _make_entry(options={CONF_STATISTICS_MODE: STATISTICS_MODE_DAILY})
     coordinator = CovauCoordinator(HomeAssistant(), entry, client=client)
 
     first = asyncio.run(coordinator._async_update_data())
     second = asyncio.run(coordinator._async_update_data())
 
-    # Daily mode samples 2 days once per 12h to learn the tariff schedule, then caches it
+    # Daily mode samples 1 weekday + 1 weekend day once per 12h, then caches it
     assert client.get_usage_interval.await_count == 2
     assert first["services"]["100001"]["statistics"]["mode"] == STATISTICS_MODE_DAILY
     assert second["services"]["100001"]["statistics"]["mode"] == STATISTICS_MODE_DAILY
+
+
+def test_coordinator_uses_refresh_token_before_full_relogin() -> None:
+    client = _make_client()
+    client.refresh_session.return_value = {"success": True}
+    client.get_customer.side_effect = [
+        CovauSessionExpired("expired"),
+        {"customerName": "Synthetic User"},
+    ]
+    coordinator = CovauCoordinator(HomeAssistant(), _make_entry(), client=client)
+
+    data = asyncio.run(coordinator._async_update_data())
+
+    assert client.refresh_session.await_count == 1
+    assert client.authenticate.await_count == 0
+    assert "100001" in data["services"]
+
+
+def test_coordinator_does_not_cache_empty_rate_details_or_schedule() -> None:
+    client = _make_client()
+    client.get_rate_details.return_value = None
+    client.get_usage_interval.return_value = []
+    coordinator = CovauCoordinator(HomeAssistant(), _make_entry(), client=client)
+
+    asyncio.run(coordinator._async_update_data())
+    asyncio.run(coordinator._async_update_data())
+
+    # Empty responses should be retried on the next poll instead of cached for 12h
+    assert client.get_rate_details.await_count == 2
+    assert client.get_usage_interval.await_count == 4
+
+
+def test_coordinator_fetches_billing_and_handles_non_fatal_billing_error() -> None:
+    client = _make_client()
+    coordinator = CovauCoordinator(HomeAssistant(), _make_entry(), client=client)
+
+    data = asyncio.run(coordinator._async_update_data())
+    assert data["billing"]["customerBalance"] == 0.0
+    assert data["billing"]["invoiceDueDate"] == "2026-12-22"
+    assert data["transactions"][0]["amount"] == -210.0
+    assert data["services"]["100001"]["usage_period"]["last_finalised_date"] == "2026-12-13"
+
+    # Billing endpoint failure should not break service polling
+    client.get_billing.side_effect = CovauApiError("temporary 503")
+    data2 = asyncio.run(coordinator._async_update_data())
+    assert data2["billing"] is None
+    assert "100001" in data2["services"]

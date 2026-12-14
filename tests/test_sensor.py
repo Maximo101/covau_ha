@@ -180,8 +180,10 @@ def test_setup_entry_adds_tariff_and_multitier_sensors() -> None:
     added = []
     asyncio.run(async_setup_entry(HomeAssistant(), entry, added.extend))
 
-    # 13 base + 2 multi-tier usage (EV + Free; costs skipped when None) + 3 tariff rates + 1 current tariff
-    assert len(added) == 19
+    # 9 always-on base + 3 populated base costs (peak_cost is None so skipped)
+    # + 2 multi-tier usage (EV + Free; costs skipped when None) + 3 tariff rates + 1 current tariff
+    assert len(added) == 18
+    assert not any(isinstance(e, CovauDailyPeakCostSensor) for e in added)
     assert any(isinstance(e, CovauCurrentTariffSensor) for e in added)
 
     ev_sensor = next(
@@ -191,6 +193,7 @@ def test_setup_entry_adds_tariff_and_multitier_sensors() -> None:
     assert ev_sensor.extra_state_attributes == {
         "period_start_date": "2026-12-03",
         "period_end_date": "2026-12-14",
+        "last_finalised_date": None,
     }
 
     free_sensor = next(
@@ -269,3 +272,65 @@ def test_current_tariff_sensor_reports_aud_per_kwh_for_active_hour() -> None:
     assert sensor.native_value == 0.0
     assert sensor.extra_state_attributes["tariff_period"] == "Free Usage"
     assert sensor.extra_state_attributes["active_hour"] == 12
+
+
+def test_account_billing_sensors_created_and_populated() -> None:
+    from datetime import date
+
+    from custom_components.covau_ha.sensor import (
+        CovauAccountBalanceSensor,
+        CovauInvoiceDueDateSensor,
+        CovauLastPaymentAmountSensor,
+    )
+
+    coordinator, entry = _make_coordinator_and_entry()
+    entry.runtime_data = coordinator
+    coordinator.data["billing"] = {
+        "billCycle": "Actual Reads Only",
+        "customerBalance": 42.5,
+        "invoiceDate": "2026-12-03",
+        "invoiceDueDate": "2026-12-22",
+        "invoiceAmount": 210.0,
+        "lastReceiptAmount": 167.5,
+        "lastReceiptDate": "2026-12-04",
+    }
+    coordinator.data["transactions"] = [
+        {
+            "transType": "Receipt",
+            "transDate": "2026-12-04",
+            "amount": -167.5,
+            "descr": "Receipt - BPAY",
+        },
+        {
+            "transType": "Invoice",
+            "transDate": "2026-12-03",
+            "amount": 210.0,
+            "descr": "Invoice - 202612/0001",
+        },
+    ]
+
+    added = []
+    asyncio.run(async_setup_entry(HomeAssistant(), entry, added.extend))
+
+    balance = next(e for e in added if isinstance(e, CovauAccountBalanceSensor))
+    due_date = next(e for e in added if isinstance(e, CovauInvoiceDueDateSensor))
+    last_payment = next(
+        e for e in added if isinstance(e, CovauLastPaymentAmountSensor)
+    )
+
+    assert balance.device_info.name == "CovaU Account"
+    assert balance.device_info.model == "Account"
+    assert balance.native_value == 42.5
+    assert balance._attr_device_class == SensorDeviceClass.MONETARY
+    assert len(balance.extra_state_attributes["recent_transactions"]) == 2
+
+    assert due_date.native_value == date(2026, 12, 22)
+    assert due_date._attr_device_class == SensorDeviceClass.DATE
+    assert due_date.extra_state_attributes["invoice_amount"] == 210.0
+
+    assert last_payment.native_value == 167.5
+    assert last_payment.extra_state_attributes["last_payment_date"] == "2026-12-04"
+    assert (
+        last_payment.extra_state_attributes["last_payment_description"]
+        == "Receipt - BPAY"
+    )

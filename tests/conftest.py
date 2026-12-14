@@ -65,6 +65,41 @@ def _ensure_aiohttp_stub() -> None:
         sys.modules["aiohttp"] = aiohttp_mod
 
 
+def _ensure_voluptuous_stub() -> None:
+    if "voluptuous" in sys.modules:
+        return
+    try:
+        import voluptuous  # noqa: F401
+    except ModuleNotFoundError:
+        vol_mod = types.ModuleType("voluptuous")
+
+        class Required:
+            """Stub voluptuous.Required."""
+
+            def __init__(self, key: str, default: Any = None) -> None:
+                self.schema = key
+                self.default = default
+
+            def __hash__(self) -> int:
+                return hash(self.schema)
+
+            def __eq__(self, other: object) -> bool:
+                return isinstance(other, Required) and self.schema == other.schema
+
+        class Schema:
+            """Stub voluptuous.Schema."""
+
+            def __init__(self, schema: dict[Any, Any]) -> None:
+                self.schema = schema
+
+            def __call__(self, data: Any) -> Any:
+                return data
+
+        vol_mod.Required = Required  # type: ignore[attr-defined]
+        vol_mod.Schema = Schema  # type: ignore[attr-defined]
+        sys.modules["voluptuous"] = vol_mod
+
+
 def _ensure_homeassistant_stubs() -> None:
     if "homeassistant" in sys.modules:
         return
@@ -91,6 +126,7 @@ def _ensure_homeassistant_stubs() -> None:
     ha_entity_reg = _make_mod("homeassistant.helpers.entity_registry")
     ha_entity_plat = _make_mod("homeassistant.helpers.entity_platform")
     ha_event = _make_mod("homeassistant.helpers.event")
+    ha_selector = _make_mod("homeassistant.helpers.selector")
     ha_update_coord = _make_mod("homeassistant.helpers.update_coordinator")
     ha_components = _make_mod("homeassistant.components")
     ha_sensor = _make_mod("homeassistant.components.sensor")
@@ -105,6 +141,7 @@ def _ensure_homeassistant_stubs() -> None:
     ha.helpers = ha_helpers  # type: ignore[attr-defined]
     ha_helpers.device_registry = ha_device_reg  # type: ignore[attr-defined]
     ha_helpers.entity_registry = ha_entity_reg  # type: ignore[attr-defined]
+    ha_helpers.selector = ha_selector  # type: ignore[attr-defined]
     ha.components = ha_components  # type: ignore[attr-defined]
     ha.util = ha_util  # type: ignore[attr-defined]
     ha_util.dt = ha_dt  # type: ignore[attr-defined]
@@ -128,10 +165,100 @@ def _ensure_homeassistant_stubs() -> None:
             self.version = version
             self.runtime_data: Any = None
 
+    class _AbortFlow(Exception):
+        """Stub AbortFlow."""
+
+        def __init__(self, reason: str) -> None:
+            super().__init__(reason)
+            self.reason = reason
+
+    class ConfigFlow:
+        """Stub ConfigFlow."""
+
+        def __init_subclass__(cls, *, domain: str = "", **kwargs: Any) -> None:
+            super().__init_subclass__(**kwargs)
+            cls.domain = domain
+
+        def __init__(self) -> None:
+            self.hass: Any = None
+            self._unique_id: str | None = None
+            self._existing_unique_ids: set[str] = set()
+            self._reauth_entry: ConfigEntry[Any] | None = None
+            self._reconfigure_entry: ConfigEntry[Any] | None = None
+
+        async def async_set_unique_id(self, unique_id: str) -> None:
+            self._unique_id = unique_id
+
+        def _abort_if_unique_id_configured(self) -> None:
+            if self._unique_id in self._existing_unique_ids:
+                raise _AbortFlow("already_configured")
+
+        def _abort_if_unique_id_mismatch(self, *, reason: str = "wrong_account") -> None:
+            entry = self._reconfigure_entry
+            if entry is not None and entry.data.get("account_no") != self._unique_id:
+                raise _AbortFlow(reason)
+
+        def _get_reauth_entry(self) -> ConfigEntry[Any]:
+            assert self._reauth_entry is not None
+            return self._reauth_entry
+
+        def _get_reconfigure_entry(self) -> ConfigEntry[Any]:
+            assert self._reconfigure_entry is not None
+            return self._reconfigure_entry
+
+        def async_create_entry(
+            self, *, title: str, data: dict[str, Any]
+        ) -> dict[str, Any]:
+            return {"type": "create_entry", "title": title, "data": data}
+
+        def async_show_form(
+            self,
+            *,
+            step_id: str,
+            data_schema: Any = None,
+            errors: dict[str, str] | None = None,
+            description_placeholders: dict[str, str] | None = None,
+        ) -> dict[str, Any]:
+            return {
+                "type": "form",
+                "step_id": step_id,
+                "data_schema": data_schema,
+                "errors": errors or {},
+                "description_placeholders": description_placeholders or {},
+            }
+
+        def async_update_reload_and_abort(
+            self,
+            entry: ConfigEntry[Any],
+            *,
+            data_updates: dict[str, Any],
+        ) -> dict[str, Any]:
+            entry.data.update(data_updates)
+            return {"type": "abort", "reason": "updated", "data": dict(entry.data)}
+
+    class OptionsFlow:
+        """Stub OptionsFlow."""
+
+        config_entry: ConfigEntry[Any]
+
+        def async_create_entry(
+            self, *, title: str, data: dict[str, Any]
+        ) -> dict[str, Any]:
+            return {"type": "create_entry", "title": title, "data": data}
+
+        def async_show_form(
+            self,
+            *,
+            step_id: str,
+            data_schema: Any = None,
+        ) -> dict[str, Any]:
+            return {"type": "form", "step_id": step_id, "data_schema": data_schema}
+
     ha_config_entries.ConfigEntry = ConfigEntry  # type: ignore[attr-defined]
-    ha_config_entries.ConfigFlow = object  # type: ignore[attr-defined]
+    ha_config_entries.ConfigFlow = ConfigFlow  # type: ignore[attr-defined]
     ha_config_entries.ConfigFlowResult = dict  # type: ignore[attr-defined]
-    ha_config_entries.OptionsFlow = object  # type: ignore[attr-defined]
+    ha_config_entries.OptionsFlow = OptionsFlow  # type: ignore[attr-defined]
+    ha_config_entries.AbortFlow = _AbortFlow  # type: ignore[attr-defined]
 
     class Platform(StrEnum):
         SENSOR = "sensor"
@@ -211,7 +338,33 @@ def _ensure_homeassistant_stubs() -> None:
     ha_update_coord.CoordinatorEntity = CoordinatorEntity  # type: ignore[attr-defined]
     ha_update_coord.UpdateFailed = UpdateFailed  # type: ignore[attr-defined]
 
+    class _SelectorStub:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self.args = args
+            self.kwargs = kwargs
+
+    class TextSelectorType(StrEnum):
+        PASSWORD = "password"
+
+    class NumberSelectorMode(StrEnum):
+        BOX = "box"
+
+    class SelectSelectorMode(StrEnum):
+        DROPDOWN = "dropdown"
+
+    ha_selector.TextSelector = _SelectorStub  # type: ignore[attr-defined]
+    ha_selector.TextSelectorConfig = _SelectorStub  # type: ignore[attr-defined]
+    ha_selector.TextSelectorType = TextSelectorType  # type: ignore[attr-defined]
+    ha_selector.NumberSelector = _SelectorStub  # type: ignore[attr-defined]
+    ha_selector.NumberSelectorConfig = _SelectorStub  # type: ignore[attr-defined]
+    ha_selector.NumberSelectorMode = NumberSelectorMode  # type: ignore[attr-defined]
+    ha_selector.BooleanSelector = _SelectorStub  # type: ignore[attr-defined]
+    ha_selector.SelectSelector = _SelectorStub  # type: ignore[attr-defined]
+    ha_selector.SelectSelectorConfig = _SelectorStub  # type: ignore[attr-defined]
+    ha_selector.SelectSelectorMode = SelectSelectorMode  # type: ignore[attr-defined]
+
     class SensorDeviceClass(StrEnum):
+        DATE = "date"
         ENERGY = "energy"
         MONETARY = "monetary"
 
@@ -232,4 +385,5 @@ def _ensure_homeassistant_stubs() -> None:
 
 
 _ensure_aiohttp_stub()
+_ensure_voluptuous_stub()
 _ensure_homeassistant_stubs()

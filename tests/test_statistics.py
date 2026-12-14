@@ -82,6 +82,34 @@ def test_aggregate_interval_readings_by_hour_handles_dst_and_cutoff() -> None:
     }
 
 
+def test_aggregate_interval_readings_by_hour_separates_dst_fallback_hour() -> None:
+    from zoneinfo import ZoneInfo
+
+    sydney = ZoneInfo("Australia/Sydney")
+    # 2026-04-05 is Australia/Sydney DST fall-back (02:00 occurs twice: AEDT UTC+11 then AEST UTC+10)
+    readings = [
+        {
+            "category": "Off Peak",
+            "readDatetime": "04/05/2026 02:00:00",
+            "readValue": "0.5000",
+        },
+        {
+            "category": "Off Peak",
+            "readDatetime": "04/05/2026 02:00:00",
+            "readValue": "0.7500",
+        },
+    ]
+
+    buckets = aggregate_interval_readings_by_hour(
+        readings, sydney, cutoff_date=date(2026, 4, 6)
+    )
+
+    assert buckets["off_peak"] == {
+        datetime(2026, 4, 4, 15, 0, tzinfo=timezone.utc): 0.5,
+        datetime(2026, 4, 4, 16, 0, tzinfo=timezone.utc): 0.75,
+    }
+
+
 def test_aggregate_daily_readings_by_day_respects_cutoff() -> None:
     readings = [
         {"category": "Peak", "readDatetime": "12/12/2026 00:00:00", "readValue": "10.5"},

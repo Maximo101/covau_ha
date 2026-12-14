@@ -121,6 +121,15 @@
       },
       "current_tariff": {
         "name": "Current Tariff"
+      },
+      "account_balance": {
+        "name": "Account Balance"
+      },
+      "invoice_due_date": {
+        "name": "Invoice Due Date"
+      },
+      "last_payment_amount": {
+        "name": "Last Payment Amount"
       }
     }
   }

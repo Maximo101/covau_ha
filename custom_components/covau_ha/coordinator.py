@@ -20,7 +20,11 @@ from .api import (
     CovauClient,
     CovauSessionExpired,
     build_daily_usage_summary,
-    build_tariff_schedule,
+    build_service_device_name,
+    extract_last_finalised_date,
+    merge_tariff_schedules,
+    normalize_billing,
+    normalize_transactions,
     normalize_usage_summary,
     parse_rate_details,
     resolve_billing_cycle_start,
@@ -55,40 +59,21 @@ from .statistics import (
 
 _LOGGER = logging.getLogger(__name__)
 
-_SERVICE_LABEL_MAP: dict[str, str] = {
-    "power": "Power",
-    "electricity": "Power",
-    "elec": "Power",
-    "gas": "Gas",
-    "water": "Water",
-}
 
-
-def _service_label(account: dict[str, Any]) -> str:
-    """Return a clean service label (e.g. 'Power', 'Gas') without PII."""
-    raw_text = str(account.get("text") or "").strip()
-    prefix = raw_text.split("-", 1)[0].strip().lower() if raw_text else ""
-    return _SERVICE_LABEL_MAP.get(prefix, "Energy Service")
-
-
-def _build_device_name(
-    account: dict[str, Any],
-    accounts: list[dict[str, Any]],
-    seq_product_item_id: str,
-) -> str:
-    """Return the clean Home Assistant device name for a service."""
-    label = _service_label(account)
-    same_type_ids = [
-        str(item.get("id") or "")
-        for item in accounts
-        if isinstance(item, dict)
-        and item.get("id")
-        and _service_label(item) == label
-    ]
-    if len(same_type_ids) > 1 and seq_product_item_id in same_type_ids:
-        index = same_type_ids.index(seq_product_item_id) + 1
-        return f"CovaU {label} {index}"
-    return f"CovaU {label}"
+def _select_schedule_sample_days(today: date) -> list[date]:
+    """Return up to two finalised dates covering one weekday and one weekend day."""
+    weekday_day: date | None = None
+    weekend_day: date | None = None
+    for days_back in range(1, 8):
+        candidate = today - timedelta(days=days_back)
+        if candidate.weekday() >= 5:
+            if weekend_day is None:
+                weekend_day = candidate
+        elif weekday_day is None:
+            weekday_day = candidate
+        if weekday_day is not None and weekend_day is not None:
+            break
+    return sorted(day for day in (weekday_day, weekend_day) if day is not None)
 
 
 def _clamp_int(value: Any, default: int, minimum: int, maximum: int) -> int:
@@ -147,6 +132,7 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self._customer: dict[str, Any] | None = None
         self._customer_loaded = False
+        self._has_authenticated_once = False
         self._rate_details_cache: dict[str, tuple[float, dict[str, Any] | None]] = {}
         self._last_stats_import: dict[str, tuple[float, dict[str, Any]]] = {}
         self._tariff_schedule_cache: dict[
@@ -157,20 +143,38 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Close resources."""
         await self.client.close()
 
+    async def _try_refresh_session(self) -> bool:
+        """Attempt a lightweight token refresh via /security/refresh."""
+        refresh_fn = getattr(self.client, "refresh_session", None)
+        if not callable(refresh_fn):
+            return False
+        try:
+            result = await refresh_fn()
+        except (CovauSessionExpired, CovauApiError) as err:
+            _LOGGER.debug("CovaU session refresh failed, will re-authenticate: %s", err)
+            return False
+        return bool(isinstance(result, dict) and result.get("success") is True)
+
     async def _ensure_authenticated(self) -> None:
-        """Log in if we don't currently have a valid session."""
+        """Log in or refresh the session if we don't currently have a valid one."""
         if self.client.is_authenticated and await self.client.ping():
             return
+        if self._has_authenticated_once and await self._try_refresh_session():
+            _LOGGER.debug("Refreshed CovaU session token without full re-login")
+            return
         await self.client.authenticate(self.account_no, self.password)
+        self._has_authenticated_once = True
 
     async def _async_update_data(self) -> dict[str, Any]:
-        """Fetch CovaU data, retrying once on session expiry."""
+        """Fetch CovaU data, refreshing or re-authenticating once on session expiry."""
         try:
             return await self._fetch_all()
         except CovauSessionExpired:
-            _LOGGER.debug("CovaU session expired mid-cycle, re-authenticating")
+            _LOGGER.debug("CovaU session expired mid-cycle, attempting refresh/re-auth")
             try:
-                await self.client.authenticate(self.account_no, self.password)
+                if not await self._try_refresh_session():
+                    await self.client.authenticate(self.account_no, self.password)
+                    self._has_authenticated_once = True
                 return await self._fetch_all()
             except CovauAuthError as err:
                 raise ConfigEntryAuthFailed(
@@ -199,7 +203,8 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ):
             return cached[1]
         rate_details = await self.client.get_rate_details(seq_product_item_id)
-        self._rate_details_cache[seq_product_item_id] = (now_monotonic, rate_details)
+        if isinstance(rate_details, dict) and rate_details.get("pricings"):
+            self._rate_details_cache[seq_product_item_id] = (now_monotonic, rate_details)
         return rate_details
 
     async def _maybe_import_statistics(
@@ -267,7 +272,13 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     cursor += timedelta(days=1)
 
                 if interval_rows:
-                    learned = build_tariff_schedule(interval_rows)
+                    existing_cached = self._tariff_schedule_cache.get(
+                        seq_product_item_id
+                    )
+                    existing_schedule = (
+                        existing_cached[1] if existing_cached is not None else None
+                    )
+                    learned = merge_tariff_schedules(existing_schedule, interval_rows)
                     if learned:
                         self._tariff_schedule_cache[seq_product_item_id] = (
                             now_monotonic,
@@ -321,10 +332,9 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return cached[1]
 
         # When hourly statistics didn't already populate the schedule (e.g. Daily
-        # or Off mode), sample the last 2 finalised days once per 12 hours.
+        # or Off mode), sample one finalised weekday and one weekend day per 12h.
         sample_rows: list[dict[str, Any]] = []
-        for days_back in (2, 1):
-            sample_day = today - timedelta(days=days_back)
+        for sample_day in _select_schedule_sample_days(today):
             try:
                 day_rows = await self.client.get_usage_interval(
                     seq_product_item_id, sample_day
@@ -341,9 +351,38 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if isinstance(day_rows, list):
                 sample_rows.extend(day_rows)
 
-        schedule = build_tariff_schedule(sample_rows)
-        self._tariff_schedule_cache[seq_product_item_id] = (now_monotonic, schedule)
+        existing_schedule = cached[1] if cached is not None else None
+        schedule = merge_tariff_schedules(existing_schedule, sample_rows)
+        if schedule:
+            self._tariff_schedule_cache[seq_product_item_id] = (now_monotonic, schedule)
         return schedule
+
+    async def _fetch_billing_and_transactions(
+        self,
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        """Fetch account-level billing and transactions (non-fatal on API errors)."""
+        raw_billing: dict[str, Any] | None = None
+        raw_transactions: list[dict[str, Any]] | None = None
+
+        get_billing = getattr(self.client, "get_billing", None)
+        if callable(get_billing):
+            try:
+                raw_billing = await get_billing()
+            except CovauSessionExpired:
+                raise
+            except CovauApiError as err:
+                _LOGGER.warning("Failed to fetch CovaU billing summary: %s", err)
+
+        get_transactions = getattr(self.client, "get_transactions", None)
+        if callable(get_transactions):
+            try:
+                raw_transactions = await get_transactions()
+            except CovauSessionExpired:
+                raise
+            except CovauApiError as err:
+                _LOGGER.warning("Failed to fetch CovaU transactions: %s", err)
+
+        return normalize_billing(raw_billing), normalize_transactions(raw_transactions)
 
     async def _fetch_all(self) -> dict[str, Any]:
         await self._ensure_authenticated()
@@ -359,6 +398,8 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 accounts,
             )
             accounts = []
+
+        billing, transactions = await self._fetch_billing_and_transactions()
 
         today = dt_util.now().date()
         now_monotonic = time.monotonic()
@@ -381,7 +422,12 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 start_date=cycle_start,
                 end_date=today,
             )
-            device_name = _build_device_name(account, accounts, seq_product_item_id)
+            last_finalised = extract_last_finalised_date(
+                daily_readings, cutoff_date=today
+            )
+            device_name = build_service_device_name(
+                account, accounts, seq_product_item_id
+            )
             stats_summary = await self._maybe_import_statistics(
                 seq_product_item_id=seq_product_item_id,
                 device_name=device_name,
@@ -402,6 +448,9 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "usage_period": {
                     "start_date": cycle_start.isoformat(),
                     "end_date": today.isoformat(),
+                    "last_finalised_date": (
+                        last_finalised.isoformat() if last_finalised else None
+                    ),
                 },
                 "daily_usage_totals": build_daily_usage_summary(daily_readings),
                 "statistics": stats_summary,
@@ -409,6 +458,8 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         return {
             "customer": self._customer,
+            "billing": billing,
+            "transactions": transactions,
             "services": services,
             "last_update": time.time(),
         }

@@ -2,13 +2,23 @@
 
 A custom [Home Assistant](https://www.home-assistant.io/) integration that pulls billing, usage, and tariff data from the [CovaU](https://www.myaccount.covau.com.au) customer portal into Home Assistant sensors.
 
-> **Status:** Early release (v0.1.0). The CovaU portal has no public/documented API — this integration talks to the same internal endpoints the customer web portal uses, reverse-engineered from browser traffic. Endpoints may change without notice.
+> **Status:** v0.2.0. The CovaU portal has no public/documented API — this integration talks to the same internal endpoints the customer web portal uses, reverse-engineered from browser traffic. Endpoints may change without notice.
 
 ## Features
 
-- Logs in to the CovaU customer portal using your account number and password (cookie-based session, automatic re-authentication on expiry, plus Home Assistant Reauth and Reconfigure flows)
-- Automatically discovers all billable sites/services on your account and creates a dedicated Home Assistant device per service
-- Polls every 30 minutes and exposes the following sensors **per service**:
+- Logs in to the CovaU customer portal using your account number and password (cookie-based session with lightweight token refresh via `/security/refresh`, automatic re-authentication fallback, plus Home Assistant Reauth and Reconfigure flows)
+- Automatically discovers all billable sites/services on your account and creates a dedicated Home Assistant device per service, plus a **CovaU Account** device for account-level billing
+- Polls every 30 minutes (customisable via Options) and exposes the following sensors:
+
+#### Account-level billing sensors (`CovaU Account`)
+
+| Sensor | Description | Unit |
+|---|---|---|
+| Account&nbsp;Balance | Current customer account balance (with `recent_transactions`, `bill_cycle`, and invoice/payment attributes) | AUD |
+| Invoice&nbsp;Due&nbsp;Date | Due date of the latest invoice | Date |
+| Last&nbsp;Payment&nbsp;Amount | Amount of the most recent receipt/payment (with `last_payment_date` and `last_payment_description`) | AUD |
+
+#### Service-level sensors *(per service)*
 
 | Sensor | Description | Unit |
 |---|---|---|
@@ -24,9 +34,9 @@ A custom [Home Assistant](https://www.home-assistant.io/) integration that pulls
 | Tariff&nbsp;Rates *(varies&nbsp;per&nbsp;plan)* | Current plan tariff rates (e.g. Daily Supply Charge, Peak, Off-Peak, EV Off-Peak, Free Usage, Feed-in) | c/kWh or c/Day |
 | Current&nbsp;Tariff | Dynamic active electricity tariff rate for the current hour (auto-learned from your plan's interval data; ready for the Energy Dashboard) | AUD/kWh |
 
-The **Today's Billing Day** sensor also exposes `period_days`, `last_invoice_date`, `next_invoice_date`, `period_start_date`, `period_end_date`, `warning_message`, and `usage_message` as extra attributes.
+The **Today's Billing Day** sensor also exposes `period_days`, `last_invoice_date`, `next_invoice_date`, `period_start_date`, `period_end_date`, `last_finalised_date`, `warning_message`, and `usage_message` as extra attributes.
 
-The **Current Cycle Usage** sensor also exposes `billing_cycle_day_counter` as an extra attribute — see [Known limitations](#known-limitations) for why this can lag the usage total by roughly a day.
+The **Current Cycle Usage** sensor also exposes `billing_cycle_day_counter` and `last_finalised_date` as extra attributes — see [Known limitations](#known-limitations) for why this can lag the usage total by roughly a day.
 
 ## Options
 
@@ -54,6 +64,8 @@ CovaU HA bundles its own **CovaU Usage Breakdown** card — no YAML, service ID 
 
 ![Adding the CovaU Usage Breakdown card](docs/card.png)
 
+![CovaU Hourly Usage Breakdown](docs/hourly.png)
+
 ### Energy Dashboard
 
 In **Settings → Dashboards → Energy**, add your consumption statistics (`Peak Usage`, `Off-Peak Usage`, `EV Off-Peak Usage`, `Free Usage`) under **Grid consumption** — selecting **Current Tariff** (`AUD/kWh`) under **Use an entity with current price** — and add `Standard FiT` under **Return to grid**.
@@ -74,10 +86,9 @@ Download the `covau_ha` folder from `custom_components/` and place it in your `<
 
 ## Known limitations
 
-- The CovaU login response body and a few endpoints (`customer/billing`, `Customer/transactions`) haven't been fully mapped yet — they're wired up in the client but not yet surfaced as sensors.
-- No refresh-token flow is implemented; the integration simply re-logs in with your stored credentials when the session expires.
-- **Cycle usage/cost data lags by roughly a day.** CovaU's billing-cycle day counter (**Today's Billing Day**) appears to count today as an elapsed day, but the usage/cost totals only reflect fully finalised meter reads — so on day 3 of your cycle, the totals may only cover 2 days of data. Treat **Current Cycle Usage** and the **Period ...** sensors as "as of the most recently finalised meter day," not "as of right now."
-- Since this relies on an undocumented, internal API, a portal-side change could break the integration until it's updated.
+- **Cycle usage/cost data lags by roughly a day.** CovaU's billing-cycle day counter (**Today's Billing Day**) counts today as an elapsed day, while the usage/cost totals only reflect finalised smart-meter reads — so on day 3 of your cycle, the totals may only cover 2 days of data. Check the `last_finalised_date` attribute on **Current Cycle Usage**, **Today's Billing Day**, and the **Period ...** sensors to see the exact date covered.
+- **Per-tier period costs vary by plan.** Some CovaU accounts return `null` for `netAmount` on daily usage rows; on those accounts, per-tier period cost sensors are automatically omitted while overall cycle cost and tariff rate sensors remain populated.
+- **Unofficial portal API.** Since this relies on CovaU's undocumented internal portal endpoints, a portal-side change could break the integration until it's updated.
 
 ## Diagnostics & privacy
 

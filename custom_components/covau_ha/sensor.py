@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -19,26 +19,16 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from . import CovauConfigEntry
-from .api import resolve_current_tariff
+from .api import (
+    build_service_device_name,
+    is_consumption_energy_rate,
+    resolve_current_tariff,
+    service_display_info,
+)
 from .const import CONF_GST_INCLUSIVE, DEFAULT_GST_INCLUSIVE, DOMAIN
 from .coordinator import CovauCoordinator
 
 CURRENCY_AUD = "AUD"
-
-_SERVICE_TYPE_MAP: dict[str, tuple[str, str]] = {
-    "power": ("Power", "Electricity"),
-    "electricity": ("Power", "Electricity"),
-    "elec": ("Power", "Electricity"),
-    "gas": ("Gas", "Gas"),
-    "water": ("Water", "Water"),
-}
-
-
-def _service_display_info(account: dict[str, Any]) -> tuple[str, str]:
-    """Return a clean (label, model) tuple derived from account type without PII."""
-    raw_text = str(account.get("text") or "").strip()
-    prefix = raw_text.split("-", 1)[0].strip().lower() if raw_text else ""
-    return _SERVICE_TYPE_MAP.get(prefix, ("Energy Service", "Energy Service"))
 
 
 def _service_has_ev_tier(service: dict[str, Any]) -> bool:
@@ -75,7 +65,17 @@ async def async_setup_entry(
 
     entities: list[SensorEntity] = []
 
-    services = (coordinator.data or {}).get("services", {})
+    data = coordinator.data or {}
+    if isinstance(data.get("billing"), dict):
+        entities.extend(
+            [
+                CovauAccountBalanceSensor(coordinator, entry),
+                CovauInvoiceDueDateSensor(coordinator, entry),
+                CovauLastPaymentAmountSensor(coordinator, entry),
+            ]
+        )
+
+    services = data.get("services", {})
     for seq_product_item_id, service in services.items():
         service_data = service if isinstance(service, dict) else {}
         totals = service_data.get("daily_usage_totals") or {}
@@ -91,16 +91,29 @@ async def async_setup_entry(
                 CovauDailyPeakUsageSensor(coordinator, entry, seq_product_item_id),
                 CovauDailyOffPeakUsageSensor(coordinator, entry, seq_product_item_id),
                 CovauDailyStandardFitSensor(coordinator, entry, seq_product_item_id),
-                CovauDailyPeakCostSensor(coordinator, entry, seq_product_item_id),
-                CovauDailyOffPeakCostSensor(coordinator, entry, seq_product_item_id),
-                CovauDailyStandardFitCreditSensor(
-                    coordinator, entry, seq_product_item_id
-                ),
-                CovauDailySupplyChargeCostSensor(
-                    coordinator, entry, seq_product_item_id
-                ),
             ]
         )
+
+        if totals.get("peak_cost") is not None:
+            entities.append(
+                CovauDailyPeakCostSensor(coordinator, entry, seq_product_item_id)
+            )
+        if totals.get("off_peak_cost") is not None:
+            entities.append(
+                CovauDailyOffPeakCostSensor(coordinator, entry, seq_product_item_id)
+            )
+        if totals.get("standard_fit_credit") is not None:
+            entities.append(
+                CovauDailyStandardFitCreditSensor(
+                    coordinator, entry, seq_product_item_id
+                )
+            )
+        if totals.get("supply_charge_cost") is not None:
+            entities.append(
+                CovauDailySupplyChargeCostSensor(
+                    coordinator, entry, seq_product_item_id
+                )
+            )
 
         if _service_has_ev_tier(service_data):
             entities.append(
@@ -133,7 +146,7 @@ async def async_setup_entry(
             slug = str(rate.get("slug") or "")
             usage_desc = str(rate.get("usage_desc") or "")
             unit_desc = str(rate.get("unit_desc") or "")
-            if "kwh" in unit_desc.lower() and "feed_in" not in slug and "fit" not in slug:
+            if is_consumption_energy_rate(rate):
                 has_energy_rates = True
             if slug and usage_desc:
                 entities.append(
@@ -214,19 +227,17 @@ class CovauServiceSensorBase(CovauSensorBase):
     def device_info(self) -> DeviceInfo:
         """Return a dedicated Home Assistant device per CovaU service."""
         account = self._service.get("account") or {}
-        label, model = _service_display_info(account)
+        _, model = service_display_info(account)
 
         services = (self.coordinator.data or {}).get("services") or {}
-        same_type_ids = [
-            service_id
-            for service_id, svc in services.items()
-            if _service_display_info((svc or {}).get("account") or {})[0] == label
+        accounts = [
+            (svc or {}).get("account") or {}
+            for svc in services.values()
+            if isinstance(svc, dict)
         ]
-        if len(same_type_ids) > 1 and self._seq_product_item_id in same_type_ids:
-            index = same_type_ids.index(self._seq_product_item_id) + 1
-            device_name = f"CovaU {label} {index}"
-        else:
-            device_name = f"CovaU {label}"
+        device_name = build_service_device_name(
+            account, accounts, self._seq_product_item_id
+        )
 
         return DeviceInfo(
             identifiers={
@@ -266,6 +277,7 @@ class CovauCycleUsageTotalSensor(CovauServiceSensorBase):
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
             "billing_cycle_day_counter": self._usage_summary.get("currentDays"),
+            "last_finalised_date": self._usage_period.get("last_finalised_date"),
         }
 
 
@@ -351,6 +363,7 @@ class CovauBillingCycleDaySensor(CovauServiceSensorBase):
             "next_invoice_date": self._usage_summary.get("nextInvoiceDate"),
             "period_start_date": self._usage_period.get("start_date"),
             "period_end_date": self._usage_period.get("end_date"),
+            "last_finalised_date": self._usage_period.get("last_finalised_date"),
             "warning_message": self._usage_summary.get("warningMessage"),
             "usage_message": self._usage_summary.get("usageMessage"),
         }
@@ -366,6 +379,7 @@ class CovauPeriodSensorBase(CovauServiceSensorBase):
         return {
             "period_start_date": self._usage_period.get("start_date"),
             "period_end_date": self._usage_period.get("end_date"),
+            "last_finalised_date": self._usage_period.get("last_finalised_date"),
         }
 
 
@@ -678,4 +692,135 @@ class CovauCurrentTariffSensor(CovauServiceSensorBase):
             "gst_included": resolved.get("gst_included"),
             "schedule_day_type": resolved.get("schedule_day_type"),
             "active_hour": resolved.get("active_hour"),
+        }
+
+
+class CovauAccountSensorBase(CovauSensorBase):
+    """Base for account-level billing sensors scoped to the CovaU account."""
+
+    def __init__(
+        self,
+        coordinator: CovauCoordinator,
+        entry: CovauConfigEntry,
+    ) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_account_{self._key}"
+
+    @property
+    def _key(self) -> str:
+        raise NotImplementedError
+
+    @property
+    def _billing(self) -> dict[str, Any]:
+        billing = (self.coordinator.data or {}).get("billing")
+        return billing if isinstance(billing, dict) else {}
+
+    @property
+    def _transactions(self) -> list[dict[str, Any]]:
+        txs = (self.coordinator.data or {}).get("transactions")
+        return txs if isinstance(txs, list) else []
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Return a dedicated account-level Home Assistant device for billing."""
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"{self._entry.entry_id}_account")},
+            name="CovaU Account",
+            manufacturer="CovaU",
+            model="Account",
+        )
+
+    @property
+    def available(self) -> bool:
+        return super().available and bool(self._billing)
+
+
+class CovauAccountBalanceSensor(CovauAccountSensorBase):
+    """Current CovaU customer account balance."""
+
+    _attr_translation_key = "account_balance"
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_native_unit_of_measurement = CURRENCY_AUD
+    _attr_suggested_display_precision = 2
+    _key = "account_balance"
+
+    @property
+    def native_value(self) -> float | None:
+        return self._billing.get("customerBalance")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        recent = [
+            {
+                "date": tx.get("transDate"),
+                "type": tx.get("transType"),
+                "amount": tx.get("amount"),
+                "description": tx.get("descr"),
+            }
+            for tx in self._transactions[:5]
+            if isinstance(tx, dict)
+        ]
+        return {
+            "bill_cycle": self._billing.get("billCycle"),
+            "invoice_date": self._billing.get("invoiceDate"),
+            "invoice_due_date": self._billing.get("invoiceDueDate"),
+            "invoice_amount": self._billing.get("invoiceAmount"),
+            "last_payment_amount": self._billing.get("lastReceiptAmount"),
+            "last_payment_date": self._billing.get("lastReceiptDate"),
+            "recent_transactions": recent,
+        }
+
+
+class CovauInvoiceDueDateSensor(CovauAccountSensorBase):
+    """Due date for the latest CovaU invoice."""
+
+    _attr_translation_key = "invoice_due_date"
+    _attr_device_class = SensorDeviceClass.DATE
+    _key = "invoice_due_date"
+
+    @property
+    def native_value(self) -> date | None:
+        raw = self._billing.get("invoiceDueDate")
+        if not raw:
+            return None
+        try:
+            return date.fromisoformat(str(raw))
+        except ValueError:
+            return None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            "invoice_date": self._billing.get("invoiceDate"),
+            "invoice_amount": self._billing.get("invoiceAmount"),
+            "bill_cycle": self._billing.get("billCycle"),
+        }
+
+
+class CovauLastPaymentAmountSensor(CovauAccountSensorBase):
+    """Amount of the most recent payment/receipt recorded on the account."""
+
+    _attr_translation_key = "last_payment_amount"
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_native_unit_of_measurement = CURRENCY_AUD
+    _attr_suggested_display_precision = 2
+    _key = "last_payment_amount"
+
+    @property
+    def native_value(self) -> float | None:
+        return self._billing.get("lastReceiptAmount")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        last_receipt_desc: str | None = None
+        for tx in self._transactions:
+            if (
+                isinstance(tx, dict)
+                and str(tx.get("transType") or "").lower() == "receipt"
+            ):
+                last_receipt_desc = tx.get("descr")
+                break
+        return {
+            "last_payment_date": self._billing.get("lastReceiptDate"),
+            "last_payment_description": last_receipt_desc,
         }

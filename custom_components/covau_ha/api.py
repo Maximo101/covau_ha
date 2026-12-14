@@ -5,7 +5,7 @@ Auth model (confirmed from HAR capture):
         body: {"OssLogin": "<account number>", "Password": "<password>", "rememberMe": true}
     On success the portal sets four cookies via Set-Cookie:
         covauToken         (HttpOnly, ~2h)   - session token
-        covauRefreshToken  (HttpOnly, ~20h)  - refresh token (refresh endpoint not yet captured)
+        covauRefreshToken  (HttpOnly, ~20h)  - refresh token (POST /security/refresh)
         seqPartyId         (HttpOnly, ~2h)
         covauRememberMe    (~20h)
     No RSA/captcha step, no bearer/Authorization header - every later call just
@@ -14,20 +14,21 @@ Auth model (confirmed from HAR capture):
 
 Endpoints confirmed with full response shape:
     GET /wp-json/covau/v1/auth/ping
+    POST /wp-json/covau/v1/security/refresh
     GET /wp-json/covau/v1/lookup/customer-account
     GET /wp-json/covau/v1/lookup/customer-parent-child
     GET /wp-json/covau/v1/Customer
+    GET /wp-json/covau/v1/customer/billing
+    GET /wp-json/covau/v1/Customer/transactions
     GET /wp-json/covau/v1/utility/rate-details?seqProductItemId=<id>
     GET /wp-json/covau/v1/usage/daily?seqProductItemId=<id>&startDate=YYYY-MM-DD&endDate=YYYY-MM-DD
+    GET /wp-json/covau/v1/usage/interval?seqProductItemId=<id>&startDate=YYYY-MM-DD&endDate=YYYY-MM-DD
     GET /wp-json/covau/v1/usage/customer-summary?seqProductItemId=<id>
 
 Endpoints seen in the frontend JS but NOT yet confirmed with a captured
 response body:
-    POST /wp-json/covau/v1/security/refresh   (refresh-token flow)
     POST /wp-json/covau/v1/logout
     POST /wp-json/covau/v1/account/switch     (multi-account switching)
-    GET /wp-json/covau/v1/customer/billing
-    GET /wp-json/covau/v1/Customer/transactions
 """
 
 from __future__ import annotations
@@ -45,6 +46,41 @@ from .const import BASE_URL, DEFAULT_USAGE_DAYS, REQUEST_TIMEOUT, SENSITIVE_KEYS
 _LOGGER = logging.getLogger(__name__)
 
 _SENSITIVE_KEYS_LOWER = frozenset(key.lower() for key in SENSITIVE_KEYS)
+
+SERVICE_TYPE_MAP: dict[str, tuple[str, str]] = {
+    "power": ("Power", "Electricity"),
+    "electricity": ("Power", "Electricity"),
+    "elec": ("Power", "Electricity"),
+    "gas": ("Gas", "Gas"),
+    "water": ("Water", "Water"),
+}
+
+
+def service_display_info(account: dict[str, Any]) -> tuple[str, str]:
+    """Return a clean (label, model) tuple derived from account type without PII."""
+    raw_text = str(account.get("text") or "").strip()
+    prefix = raw_text.split("-", 1)[0].strip().lower() if raw_text else ""
+    return SERVICE_TYPE_MAP.get(prefix, ("Energy Service", "Energy Service"))
+
+
+def build_service_device_name(
+    account: dict[str, Any],
+    accounts: list[dict[str, Any]],
+    seq_product_item_id: str,
+) -> str:
+    """Return the clean Home Assistant device name for a service."""
+    label, _ = service_display_info(account)
+    same_type_ids = [
+        str(item.get("id") or "")
+        for item in accounts
+        if isinstance(item, dict)
+        and item.get("id")
+        and service_display_info(item)[0] == label
+    ]
+    if len(same_type_ids) > 1 and seq_product_item_id in same_type_ids:
+        index = same_type_ids.index(seq_product_item_id) + 1
+        return f"CovaU {label} {index}"
+    return f"CovaU {label}"
 
 
 class CovauApiError(Exception):
@@ -89,6 +125,45 @@ def parse_covau_datetime(value: str) -> datetime:
     else:
         hour = minute = second = 0
     return datetime(year, month, day, hour, minute, second)
+
+
+def parse_covau_dmy_date(value: Any) -> date | None:
+    """Parse a CovaU AU date string ("DD/MM/YYYY") used by billing/transactions."""
+    if not value:
+        return None
+    text = str(value).strip()
+    if not text or text.lower() == "none":
+        return None
+    try:
+        return datetime.strptime(text, "%d/%m/%Y").date()
+    except ValueError:
+        return None
+
+
+def extract_last_finalised_date(
+    readings: list[dict[str, Any]] | None,
+    *,
+    cutoff_date: date | None = None,
+) -> date | None:
+    """Return the most recent finalised reading date from usage/daily rows."""
+    if not isinstance(readings, list):
+        return None
+    latest: date | None = None
+    for row in readings:
+        if not isinstance(row, dict):
+            continue
+        raw_dt = row.get("readDatetime")
+        if not raw_dt:
+            continue
+        try:
+            reading_date = parse_covau_datetime(str(raw_dt)).date()
+        except (ValueError, TypeError):
+            continue
+        if cutoff_date is not None and reading_date >= cutoff_date:
+            continue
+        if latest is None or reading_date > latest:
+            latest = reading_date
+    return latest
 
 
 def parse_covau_day_month(
@@ -319,7 +394,57 @@ def build_tariff_schedule(
     return schedule
 
 
-def _is_consumption_energy_rate(rate: dict[str, Any]) -> bool:
+def merge_tariff_schedules(
+    existing: dict[str, dict[str, str]] | None,
+    new_readings: list[dict[str, Any]] | None,
+) -> dict[str, dict[str, str]]:
+    """Merge newly observed interval hours into an existing learned tariff schedule.
+
+    Prevents single-day incremental fetches (e.g. Tuesday-only rows) from
+    overwriting previously learned weekend hours or vice versa.
+    """
+    if not isinstance(existing, dict) or not existing:
+        return build_tariff_schedule(new_readings)
+    if not isinstance(new_readings, list) or not new_readings:
+        return existing
+
+    counts_by_type: dict[str, dict[int, Counter[str]]] = {
+        "weekday": {hour: Counter() for hour in range(24)},
+        "weekend": {hour: Counter() for hour in range(24)},
+    }
+    saw_any = False
+    for row in new_readings:
+        if not isinstance(row, dict):
+            continue
+        category = normalize_usage_category(row.get("category"))
+        if category not in CONSUMPTION_TARIFF_LABELS:
+            continue
+        raw_dt = row.get("readDatetime")
+        if not raw_dt:
+            continue
+        try:
+            dt_val = parse_covau_datetime(str(raw_dt))
+        except (ValueError, TypeError):
+            continue
+        day_type = "weekend" if dt_val.weekday() >= 5 else "weekday"
+        counts_by_type[day_type][dt_val.hour][category] += 1
+        saw_any = True
+
+    if not saw_any:
+        return existing
+
+    merged: dict[str, dict[str, str]] = {}
+    for day_type in ("weekday", "weekend"):
+        base_hours = dict(existing.get(day_type) or {})
+        for hour, counter in counts_by_type[day_type].items():
+            if counter:
+                base_hours[str(hour)] = counter.most_common(1)[0][0]
+        if base_hours:
+            merged[day_type] = base_hours
+    return merged or existing
+
+
+def is_consumption_energy_rate(rate: dict[str, Any]) -> bool:
     """Return True if a parsed tariff row is a consumption kWh usage rate."""
     unit_desc = str(rate.get("unit_desc") or "").strip().lower()
     if "kwh" not in unit_desc:
@@ -331,6 +456,9 @@ def _is_consumption_energy_rate(rate: dict[str, Any]) -> bool:
         or "supply" in slug
         or "daily" in slug
     )
+
+
+_is_consumption_energy_rate = is_consumption_energy_rate
 
 
 def match_rate_for_category(
@@ -576,6 +704,39 @@ def normalize_usage_summary(raw: dict[str, Any] | None) -> dict[str, Any] | None
     return normalized
 
 
+def normalize_billing(raw: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Normalise customer/billing numeric amounts and DD/MM/YYYY dates."""
+    if not isinstance(raw, dict):
+        return None
+    normalized = dict(raw)
+    for key in ("customerBalance", "invoiceAmount", "lastReceiptAmount"):
+        if key in normalized:
+            amount = _parse_covau_amount(normalized[key])
+            normalized[key] = round(amount, 2) if amount is not None else None
+    for key in ("invoiceDate", "invoiceDueDate", "lastReceiptDate"):
+        if key in normalized:
+            parsed_date = parse_covau_dmy_date(normalized[key])
+            normalized[key] = parsed_date.isoformat() if parsed_date else None
+    return normalized
+
+
+def normalize_transactions(raw: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Normalise Customer/transactions rows into typed amounts and ISO dates."""
+    if not isinstance(raw, list):
+        return []
+    normalized: list[dict[str, Any]] = []
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        item = dict(row)
+        amount = _parse_covau_amount(item.get("amount"))
+        item["amount"] = round(amount, 2) if amount is not None else None
+        parsed_date = parse_covau_dmy_date(item.get("transDate"))
+        item["transDate"] = parsed_date.isoformat() if parsed_date else None
+        normalized.append(item)
+    return normalized
+
+
 class CovauClient:
     """Thin async client for the CovaU customer portal REST API."""
 
@@ -798,12 +959,17 @@ class CovauClient:
     async def refresh_session(self) -> dict[str, Any] | None:
         """Attempt a lightweight token refresh instead of a full re-login.
 
-        Not yet wired into the coordinator's re-auth flow until the real
-        response payload is captured and verified.
+        Confirmed response shape:
+            {"success": true, "rememberMe": true,
+             "accessTokenExpiresAt": <ts>, "refreshTokenExpiresAt": <ts>}
         """
         result = await self._raw_request_json(
             "POST",
             "/wp-json/covau/v1/security/refresh",
             json_body={},
         )
+        if isinstance(result, dict) and result.get("success") is True:
+            self.is_authenticated = True
+            return result
+        self.is_authenticated = False
         return result if isinstance(result, dict) else None

@@ -52,6 +52,8 @@ def aggregate_interval_readings_by_hour(
     if not isinstance(readings, list):
         return {}
 
+    seen_naive_ts: dict[str, set[datetime]] = defaultdict(set)
+
     for row in readings:
         if not isinstance(row, dict):
             continue
@@ -66,7 +68,13 @@ def aggregate_interval_readings_by_hour(
         except (ValueError, TypeError):
             continue
 
-        local_dt = naive_dt.replace(tzinfo=local_tz)
+        # On DST fall-back mornings, the ambiguous local hour (e.g. 02:00-02:55)
+        # appears twice in chronological order; assign fold=1 to the second pass
+        # so the two UTC hours are not collapsed together.
+        fold = 1 if naive_dt in seen_naive_ts[category] else 0
+        seen_naive_ts[category].add(naive_dt)
+
+        local_dt = naive_dt.replace(tzinfo=local_tz, fold=fold)
         if cutoff_date is not None and local_dt.date() >= cutoff_date:
             continue
 

@@ -17,9 +17,14 @@ from custom_components.covau_ha.api import (
     _parse_covau_amount,
     build_daily_usage_summary,
     build_tariff_schedule,
+    extract_last_finalised_date,
+    merge_tariff_schedules,
+    normalize_billing,
+    normalize_transactions,
     normalize_usage_summary,
     parse_covau_datetime,
     parse_covau_day_month,
+    parse_covau_dmy_date,
     parse_rate_details,
     redact_sensitive,
     resolve_billing_cycle_start,
@@ -419,3 +424,100 @@ def test_resolve_current_tariff_converts_cents_to_aud_and_respects_gst() -> None
     assert peak_ex is not None
     assert peak_ex["rate_dollars_per_kwh"] == 0.3818
     assert peak_ex["gst_included"] is False
+
+
+def test_parse_covau_dmy_date_and_billing_transactions_normalisers() -> None:
+    assert parse_covau_dmy_date("03/12/2026") == date(2026, 12, 3)
+    assert parse_covau_dmy_date("22/12/2026") == date(2026, 12, 22)
+    assert parse_covau_dmy_date("None") is None
+    assert parse_covau_dmy_date(None) is None
+
+    billing = normalize_billing(
+        {
+            "billCycle": "Actual Reads Only",
+            "customerBalance": "125.5000",
+            "invoiceDate": "03/12/2026",
+            "invoiceDueDate": "22/12/2026",
+            "invoiceAmount": "320.45",
+            "lastReceiptAmount": "194.95",
+            "lastReceiptDate": "04/12/2026",
+            "paymentNumber": "9999999999",
+        }
+    )
+    assert billing is not None
+    assert billing["customerBalance"] == 125.5
+    assert billing["invoiceAmount"] == 320.45
+    assert billing["lastReceiptAmount"] == 194.95
+    assert billing["invoiceDate"] == "2026-12-03"
+    assert billing["invoiceDueDate"] == "2026-12-22"
+    assert billing["lastReceiptDate"] == "2026-12-04"
+
+    txs = normalize_transactions(
+        [
+            {
+                "transId": "111",
+                "transDesc": "REC111",
+                "transType": "Receipt",
+                "transDate": "04/12/2026",
+                "amount": "-194.9500",
+                "descr": "Receipt - BPAY",
+            }
+        ]
+    )
+    assert len(txs) == 1
+    assert txs[0]["amount"] == -194.95
+    assert txs[0]["transDate"] == "2026-12-04"
+    assert txs[0]["descr"] == "Receipt - BPAY"
+
+    redacted = redact_sensitive({"billing": billing, "transactions": txs})
+    assert redacted["billing"]["paymentNumber"] == "**REDACTED**"
+    assert redacted["transactions"][0]["transId"] == "**REDACTED**"
+    assert redacted["transactions"][0]["transDesc"] == "**REDACTED**"
+
+
+def test_extract_last_finalised_date_respects_cutoff() -> None:
+    readings = [
+        {"readDatetime": "12/11/2026 00:00:00", "category": "Peak", "readValue": "5.0"},
+        {"readDatetime": "12/13/2026 00:00:00", "category": "Peak", "readValue": "4.0"},
+        {"readDatetime": "12/14/2026 00:00:00", "category": "Peak", "readValue": "0.0"},
+    ]
+    assert extract_last_finalised_date(
+        readings, cutoff_date=date(2026, 12, 14)
+    ) == date(2026, 12, 13)
+
+
+def test_merge_tariff_schedules_preserves_weekend_on_weekday_update() -> None:
+    existing = {
+        "weekday": {str(h): "off_peak" for h in range(24)},
+        "weekend": {str(h): "off_peak_free" for h in range(24)},
+    }
+    # Monday-only readings should update Monday hour 17 without erasing weekend
+    weekday_only = [
+        {"category": "Peak", "readDatetime": "12/14/2026 17:00:00", "readValue": "1.0"}
+    ]
+    merged = merge_tariff_schedules(existing, weekday_only)
+    assert merged["weekday"]["17"] == "peak"
+    assert merged["weekend"]["17"] == "off_peak_free"
+
+
+def test_refresh_session_marks_client_authenticated() -> None:
+    session = _FakeSession(
+        [
+            _FakeResponse(
+                status=200,
+                json_data={
+                    "success": True,
+                    "rememberMe": True,
+                    "accessTokenExpiresAt": 1797293578,
+                    "refreshTokenExpiresAt": 1797358378,
+                },
+            )
+        ]
+    )
+    client = CovauClient(session=session)
+    assert client.is_authenticated is False
+
+    result = asyncio.run(client.refresh_session())
+    assert result is not None
+    assert result["success"] is True
+    assert client.is_authenticated is True

@@ -16,6 +16,20 @@ def _redact_coordinator_data(raw_data: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(redacted, dict):
         return {}
 
+    raw_transactions = redacted.get("transactions")
+    if isinstance(raw_transactions, list):
+        sanitised_transactions: list[Any] = []
+        for tx in raw_transactions:
+            if isinstance(tx, dict):
+                tx_copy = dict(tx)
+                descr = tx_copy.get("descr")
+                if isinstance(descr, str) and descr.lower().startswith("invoice"):
+                    tx_copy["descr"] = "Invoice - **REDACTED**"
+                sanitised_transactions.append(tx_copy)
+            else:
+                sanitised_transactions.append(tx)
+        redacted["transactions"] = sanitised_transactions
+
     raw_services = redacted.get("services")
     if isinstance(raw_services, dict):
         anonymised_services: dict[str, Any] = {}
