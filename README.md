@@ -12,23 +12,17 @@ A custom [Home Assistant](https://www.home-assistant.io/) integration that pulls
 
 | Sensor | Description | Unit |
 |---|---|---|
-| Current Cycle Usage | Total usage consumed so far in the current billing cycle | kWh |
-| Average Cost Per Day | Average daily cost for the current billing cycle | AUD |
-| Current Cycle Cost | Cost accrued so far in the current billing cycle | AUD |
-| Projected Cycle Cost | Projected cost for the full current billing cycle | AUD |
-| Last Invoice Amount | Amount of the most recent invoice | AUD |
-| Today's Billing Day | Day number within the current billing cycle (e.g. 12 of 30), whole number | — |
-| Period Peak Usage | Total peak usage over the current billing period | kWh |
-| Period Off-Peak Usage | Total off-peak usage over the current billing period | kWh |
-| Period EV Off-Peak Usage | Total EV off-peak usage over the current billing period *(when on plan)* | kWh |
-| Period Free Usage | Total free off-peak usage over the current billing period *(when on plan)* | kWh |
-| Period Standard FiT | Total standard feed-in (solar export) over the current billing period | kWh |
-| Period Peak Cost | Total peak cost over the current billing period | AUD |
-| Period Off-Peak Cost | Total off-peak cost over the current billing period | AUD |
-| Period Standard FiT Credit | Total solar export credit over the current billing period (negative-or-zero) | AUD |
-| Period Supply Charge Cost | Total supply charge cost over the current billing period | AUD |
-| Tariff *(dynamic per plan)* | Current tariff rates (e.g. Daily Supply Charge, Peak, Off-Peak, EV Off-Peak, Free Usage, Feed-in) | c/kWh or c/Day |
-| Current Tariff | Dynamic active electricity tariff rate for the current hour (auto-learned from your plan's interval data; ready for the Energy Dashboard) | AUD/kWh |
+| Current&nbsp;Cycle&nbsp;Usage | Total usage consumed so far in the current billing cycle | kWh |
+| Average&nbsp;Cost&nbsp;Per&nbsp;Day | Average daily cost for the current billing cycle | AUD |
+| Current&nbsp;Cycle&nbsp;Cost | Cost accrued so far in the current billing cycle | AUD |
+| Projected&nbsp;Cycle&nbsp;Cost | Projected cost for the full current billing cycle | AUD |
+| Last&nbsp;Invoice&nbsp;Amount | Amount of the most recent invoice | AUD |
+| Today's&nbsp;Billing&nbsp;Day | Day number within the current billing cycle (e.g. 12 of 30), whole number | — |
+| Period&nbsp;Usage *(varies&nbsp;per&nbsp;plan)* | Billing-period usage breakdown by tier (e.g. Peak, Off-Peak, EV Off-Peak, Free Usage) | kWh |
+| Period&nbsp;Feed-in *(varies&nbsp;per&nbsp;plan)* | Billing-period solar export (e.g. Standard FiT) | kWh |
+| Period&nbsp;Costs&nbsp;&amp;&nbsp;Credits *(varies&nbsp;per&nbsp;plan)* | Billing-period tier costs, solar FiT credit (negative-or-zero), and supply charge cost *(when populated by CovaU)* | AUD |
+| Tariff&nbsp;Rates *(varies&nbsp;per&nbsp;plan)* | Current plan tariff rates (e.g. Daily Supply Charge, Peak, Off-Peak, EV Off-Peak, Free Usage, Feed-in) | c/kWh or c/Day |
+| Current&nbsp;Tariff | Dynamic active electricity tariff rate for the current hour (auto-learned from your plan's interval data; ready for the Energy Dashboard) | AUD/kWh |
 
 The **Today's Billing Day** sensor also exposes `period_days`, `last_invoice_date`, `next_invoice_date`, `period_start_date`, `period_end_date`, `warning_message`, and `usage_message` as extra attributes.
 
