@@ -16,12 +16,14 @@ from custom_components.covau_ha.api import (
     CovauSessionExpired,
     _parse_covau_amount,
     build_daily_usage_summary,
+    build_tariff_schedule,
     normalize_usage_summary,
     parse_covau_datetime,
     parse_covau_day_month,
     parse_rate_details,
     redact_sensitive,
     resolve_billing_cycle_start,
+    resolve_current_tariff,
 )
 
 
@@ -335,3 +337,85 @@ def test_get_usage_daily_uses_explicit_start_date() -> None:
         "startDate": "2026-12-03",
         "endDate": "2026-12-14",
     }
+
+
+def test_build_tariff_schedule_learns_hours_and_fills_solar_gaps() -> None:
+    readings = [
+        {"category": "Off Peak - EV", "readDatetime": "12/12/2026 01:00:00", "readValue": "0.1"},
+        {"category": "Off Peak", "readDatetime": "12/12/2026 07:00:00", "readValue": "0.2"},
+        # 09:00 and 10:00 omitted (solar export only) — should gap-fill to off_peak
+        {"category": "Standard FiT", "readDatetime": "12/12/2026 09:30:00", "readValue": "0.5"},
+        {"category": "Off Peak - Free", "readDatetime": "12/12/2026 11:00:00", "readValue": "1.0"},
+        {"category": "Off Peak - Free", "readDatetime": "12/12/2026 12:00:00", "readValue": "1.0"},
+        {"category": "Off Peak", "readDatetime": "12/12/2026 14:00:00", "readValue": "0.3"},
+        {"category": "Peak", "readDatetime": "12/12/2026 17:00:00", "readValue": "0.4"},
+        {"category": "Off Peak", "readDatetime": "12/12/2026 23:00:00", "readValue": "0.1"},
+    ]
+
+    schedule = build_tariff_schedule(readings)
+
+    assert schedule["weekend"]["1"] == "off_peak_ev"
+    assert schedule["weekend"]["9"] == "off_peak"
+    assert schedule["weekend"]["10"] == "off_peak"
+    assert schedule["weekend"]["11"] == "off_peak_free"
+    assert schedule["weekend"]["17"] == "peak"
+    # Weekday falls back to combined schedule when only weekend data is present
+    assert schedule["weekday"]["17"] == "peak"
+
+
+def test_resolve_current_tariff_converts_cents_to_aud_and_respects_gst() -> None:
+    schedule = {
+        "weekday": {str(h): "off_peak" for h in range(24)},
+        "weekend": {str(h): "off_peak" for h in range(24)},
+    }
+    schedule["weekday"]["12"] = "off_peak_free"
+    schedule["weekday"]["18"] = "peak"
+
+    rates = [
+        {
+            "slug": "free_usage_step_1",
+            "usage_desc": "Free Usage - Step 1",
+            "unit_desc": "c/kWh",
+            "unit_rate_ex_gst": 0.0,
+            "unit_rate_inc_gst": None,
+        },
+        {
+            "slug": "free_usage_step_2",
+            "usage_desc": "Free Usage - Step 2",
+            "unit_desc": "c/kWh",
+            "unit_rate_ex_gst": 28.18,
+            "unit_rate_inc_gst": 30.998,
+        },
+        {
+            "slug": "peak_usage_step_1",
+            "usage_desc": "Peak Usage - Step 1",
+            "unit_desc": "c/kWh",
+            "unit_rate_ex_gst": 38.18,
+            "unit_rate_inc_gst": 41.998,
+        },
+    ]
+
+    # Monday 12:30 -> Free Usage Step 1 (0.0 AUD/kWh)
+    free_res = resolve_current_tariff(
+        schedule, rates, datetime(2026, 12, 14, 12, 30), gst_inclusive=True
+    )
+    assert free_res is not None
+    assert free_res["tariff_period"] == "Free Usage"
+    assert free_res["rate_dollars_per_kwh"] == 0.0
+
+    # Monday 18:15 -> Peak Step 1 (inc GST vs ex GST)
+    peak_inc = resolve_current_tariff(
+        schedule, rates, datetime(2026, 12, 14, 18, 15), gst_inclusive=True
+    )
+    assert peak_inc is not None
+    assert peak_inc["tariff_period"] == "Peak"
+    assert peak_inc["rate_dollars_per_kwh"] == 0.41998
+    assert peak_inc["rate_cents_per_kwh"] == 41.998
+    assert peak_inc["gst_included"] is True
+
+    peak_ex = resolve_current_tariff(
+        schedule, rates, datetime(2026, 12, 14, 18, 15), gst_inclusive=False
+    )
+    assert peak_ex is not None
+    assert peak_ex["rate_dollars_per_kwh"] == 0.3818
+    assert peak_ex["gst_included"] is False

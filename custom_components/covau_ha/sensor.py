@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -10,12 +11,15 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import UnitOfEnergy
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from . import CovauConfigEntry
+from .api import resolve_current_tariff
 from .const import CONF_GST_INCLUSIVE, DEFAULT_GST_INCLUSIVE, DOMAIN
 from .coordinator import CovauCoordinator
 
@@ -124,10 +128,13 @@ async def async_setup_entry(
                     )
                 )
 
+        has_energy_rates = False
         for rate in service_data.get("rates") or []:
             slug = str(rate.get("slug") or "")
             usage_desc = str(rate.get("usage_desc") or "")
             unit_desc = str(rate.get("unit_desc") or "")
+            if "kwh" in unit_desc.lower() and "feed_in" not in slug and "fit" not in slug:
+                has_energy_rates = True
             if slug and usage_desc:
                 entities.append(
                     CovauTariffRateSensor(
@@ -139,6 +146,11 @@ async def async_setup_entry(
                         unit_desc,
                     )
                 )
+
+        if has_energy_rates:
+            entities.append(
+                CovauCurrentTariffSensor(coordinator, entry, seq_product_item_id)
+            )
 
     async_add_entities(entities)
 
@@ -603,4 +615,67 @@ class CovauTariffRateSensor(CovauServiceSensorBase):
             "gst_included": gst_included,
             "start_date": rate.get("start_date"),
             "end_date": rate.get("end_date"),
+        }
+
+
+class CovauCurrentTariffSensor(CovauServiceSensorBase):
+    """Dynamic current electricity tariff rate in AUD/kWh based on time of day."""
+
+    _attr_translation_key = "current_tariff"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = f"{CURRENCY_AUD}/{UnitOfEnergy.KILO_WATT_HOUR}"
+    _attr_suggested_display_precision = 4
+    _attr_icon = "mdi:currency-usd"
+    _key = "current_tariff"
+
+    async def async_added_to_hass(self) -> None:
+        """Register an hourly clock listener so tariff transitions happen on the hour."""
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            async_track_time_change(
+                self.hass,
+                self._handle_hour_change,
+                minute=0,
+                second=1,
+            )
+        )
+
+    @callback
+    def _handle_hour_change(self, _now: datetime) -> None:
+        """Refresh entity state at the start of each local hour."""
+        self.async_write_ha_state()
+
+    @property
+    def _resolved(self) -> dict[str, Any] | None:
+        gst_inclusive = bool(
+            self._entry.options.get(CONF_GST_INCLUSIVE, DEFAULT_GST_INCLUSIVE)
+        )
+        schedule = self._service.get("tariff_schedule")
+        return resolve_current_tariff(
+            schedule,
+            self._rates,
+            dt_util.now(),
+            gst_inclusive=gst_inclusive,
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        resolved = self._resolved
+        if resolved is None:
+            return None
+        return resolved.get("rate_dollars_per_kwh")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        resolved = self._resolved
+        if resolved is None:
+            return {}
+        return {
+            "tariff_period": resolved.get("tariff_period"),
+            "usage_desc": resolved.get("usage_desc"),
+            "rate_cents_per_kwh": resolved.get("rate_cents_per_kwh"),
+            "rate_dollars_per_kwh": resolved.get("rate_dollars_per_kwh"),
+            "gst_included": resolved.get("gst_included"),
+            "schedule_day_type": resolved.get("schedule_day_type"),
+            "active_hour": resolved.get("active_hour"),
         }

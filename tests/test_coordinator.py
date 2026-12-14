@@ -183,10 +183,14 @@ def test_coordinator_respects_options_and_throttles_hourly_stats() -> None:
 
 def test_coordinator_daily_stats_mode_uses_no_interval_calls() -> None:
     client = _make_client()
+    client.get_usage_interval.return_value = []
     entry = _make_entry(options={CONF_STATISTICS_MODE: STATISTICS_MODE_DAILY})
     coordinator = CovauCoordinator(HomeAssistant(), entry, client=client)
 
-    data = asyncio.run(coordinator._async_update_data())
+    first = asyncio.run(coordinator._async_update_data())
+    second = asyncio.run(coordinator._async_update_data())
 
-    assert client.get_usage_interval.await_count == 0
-    assert data["services"]["100001"]["statistics"]["mode"] == STATISTICS_MODE_DAILY
+    # Daily mode samples 2 days once per 12h to learn the tariff schedule, then caches it
+    assert client.get_usage_interval.await_count == 2
+    assert first["services"]["100001"]["statistics"]["mode"] == STATISTICS_MODE_DAILY
+    assert second["services"]["100001"]["statistics"]["mode"] == STATISTICS_MODE_DAILY

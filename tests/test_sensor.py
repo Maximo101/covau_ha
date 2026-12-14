@@ -16,6 +16,7 @@ from custom_components.covau_ha.sensor import (
     CovauBillingCycleDaySensor,
     CovauCostPerDaySensor,
     CovauCurrentCycleCostSensor,
+    CovauCurrentTariffSensor,
     CovauCycleUsageTotalSensor,
     CovauDailyOffPeakEvUsageSensor,
     CovauDailyOffPeakFreeUsageSensor,
@@ -179,8 +180,9 @@ def test_setup_entry_adds_tariff_and_multitier_sensors() -> None:
     added = []
     asyncio.run(async_setup_entry(HomeAssistant(), entry, added.extend))
 
-    # 13 base + 2 multi-tier usage (EV + Free; costs skipped when None) + 3 tariff rates
-    assert len(added) == 18
+    # 13 base + 2 multi-tier usage (EV + Free; costs skipped when None) + 3 tariff rates + 1 current tariff
+    assert len(added) == 19
+    assert any(isinstance(e, CovauCurrentTariffSensor) for e in added)
 
     ev_sensor = next(
         e for e in added if isinstance(e, CovauDailyOffPeakEvUsageSensor)
@@ -236,3 +238,34 @@ def test_tariff_rate_sensor_respects_gst_exclusive_option() -> None:
     assert sensor.native_value == 38.18
     assert sensor.extra_state_attributes["gst_included"] is False
     assert sensor.extra_state_attributes["unit_rate_inc_gst"] == 41.998
+
+
+def test_current_tariff_sensor_reports_aud_per_kwh_for_active_hour() -> None:
+    coordinator, entry = _make_coordinator_and_entry()
+    # conftest.py sets dt_util.now() to 2026-12-14 12:00 UTC (Monday, hour 12)
+    coordinator.data["services"]["100001"]["tariff_schedule"] = {
+        "weekday": {str(h): ("off_peak_free" if h == 12 else "peak") for h in range(24)},
+        "weekend": {str(h): "off_peak" for h in range(24)},
+    }
+    coordinator.data["services"]["100001"]["rates"] = [
+        {
+            "slug": "free_usage_step_1",
+            "usage_desc": "Free Usage - Step 1",
+            "unit_desc": "c/kWh",
+            "unit_rate_ex_gst": 0.0,
+            "unit_rate_inc_gst": None,
+        },
+        {
+            "slug": "peak_usage_step_1",
+            "usage_desc": "Peak Usage - Step 1",
+            "unit_desc": "c/kWh",
+            "unit_rate_ex_gst": 38.18,
+            "unit_rate_inc_gst": 41.998,
+        },
+    ]
+
+    sensor = CovauCurrentTariffSensor(coordinator, entry, "100001")
+    assert sensor._attr_native_unit_of_measurement == "AUD/kWh"
+    assert sensor.native_value == 0.0
+    assert sensor.extra_state_attributes["tariff_period"] == "Free Usage"
+    assert sensor.extra_state_attributes["active_hour"] == 12

@@ -28,6 +28,7 @@ A custom [Home Assistant](https://www.home-assistant.io/) integration that pulls
 | Period Standard FiT Credit | Total solar export credit over the current billing period (negative-or-zero) | AUD |
 | Period Supply Charge Cost | Total supply charge cost over the current billing period | AUD |
 | Tariff *(dynamic per plan)* | Current tariff rates (e.g. Daily Supply Charge, Peak, Off-Peak, EV Off-Peak, Free Usage, Feed-in) | c/kWh or c/Day |
+| Current Tariff | Dynamic active electricity tariff rate for the current hour (auto-learned from your plan's interval data; ready for the Energy Dashboard) | AUD/kWh |
 
 The **Today's Billing Day** sensor also exposes `period_days`, `last_invoice_date`, `next_invoice_date`, `period_start_date`, `period_end_date`, `warning_message`, and `usage_message` as extra attributes.
 

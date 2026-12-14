@@ -20,6 +20,7 @@ from .api import (
     CovauClient,
     CovauSessionExpired,
     build_daily_usage_summary,
+    build_tariff_schedule,
     normalize_usage_summary,
     parse_rate_details,
     resolve_billing_cycle_start,
@@ -148,6 +149,9 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._customer_loaded = False
         self._rate_details_cache: dict[str, tuple[float, dict[str, Any] | None]] = {}
         self._last_stats_import: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._tariff_schedule_cache: dict[
+            str, tuple[float, dict[str, dict[str, str]]]
+        ] = {}
 
     async def async_shutdown(self) -> None:
         """Close resources."""
@@ -262,6 +266,14 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         interval_rows.extend(day_rows)
                     cursor += timedelta(days=1)
 
+                if interval_rows:
+                    learned = build_tariff_schedule(interval_rows)
+                    if learned:
+                        self._tariff_schedule_cache[seq_product_item_id] = (
+                            now_monotonic,
+                            learned,
+                        )
+
                 buckets = aggregate_interval_readings_by_hour(
                     interval_rows, local_tz, cutoff_date=today
                 )
@@ -292,6 +304,46 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         }
         self._last_stats_import[seq_product_item_id] = (now_monotonic, summary)
         return summary
+
+    async def _get_cached_tariff_schedule(
+        self,
+        seq_product_item_id: str,
+        today: date,
+        now_monotonic: float,
+    ) -> dict[str, dict[str, str]]:
+        """Return the learned 24-hour tariff schedule, refreshing at most every 12h."""
+        cached = self._tariff_schedule_cache.get(seq_product_item_id)
+        if (
+            cached is not None
+            and (now_monotonic - cached[0])
+            < RATE_DETAILS_UPDATE_INTERVAL.total_seconds()
+        ):
+            return cached[1]
+
+        # When hourly statistics didn't already populate the schedule (e.g. Daily
+        # or Off mode), sample the last 2 finalised days once per 12 hours.
+        sample_rows: list[dict[str, Any]] = []
+        for days_back in (2, 1):
+            sample_day = today - timedelta(days=days_back)
+            try:
+                day_rows = await self.client.get_usage_interval(
+                    seq_product_item_id, sample_day
+                )
+            except CovauSessionExpired:
+                raise
+            except CovauApiError as err:
+                _LOGGER.debug(
+                    "Unable to sample CovaU interval usage for tariff schedule (%s): %s",
+                    sample_day.isoformat(),
+                    err,
+                )
+                day_rows = None
+            if isinstance(day_rows, list):
+                sample_rows.extend(day_rows)
+
+        schedule = build_tariff_schedule(sample_rows)
+        self._tariff_schedule_cache[seq_product_item_id] = (now_monotonic, schedule)
+        return schedule
 
     async def _fetch_all(self) -> dict[str, Any]:
         await self._ensure_authenticated()
@@ -337,11 +389,15 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 today=today,
                 now_monotonic=now_monotonic,
             )
+            tariff_schedule = await self._get_cached_tariff_schedule(
+                seq_product_item_id, today, now_monotonic
+            )
 
             services[seq_product_item_id] = {
                 "account": account,
                 "rate_details": rate_details,
                 "rates": parse_rate_details(rate_details),
+                "tariff_schedule": tariff_schedule,
                 "usage_summary": usage_summary,
                 "usage_period": {
                     "start_date": cycle_start.isoformat(),

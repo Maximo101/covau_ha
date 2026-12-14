@@ -118,6 +118,9 @@
       },
       "period_supply_charge_cost": {
         "name": "Period Supply Charge Cost"
+      },
+      "current_tariff": {
+        "name": "Current Tariff"
       }
     }
   }

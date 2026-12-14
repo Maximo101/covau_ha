@@ -32,6 +32,7 @@ response body:
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date, datetime, timedelta
 import logging
 import re
@@ -223,6 +224,231 @@ def normalize_usage_category(raw_category: Any) -> str | None:
     if category == "daily":
         return "daily"
     return None
+
+
+CONSUMPTION_TARIFF_LABELS: dict[str, str] = {
+    "peak": "Peak",
+    "off_peak": "Off-Peak",
+    "off_peak_ev": "EV Off-Peak",
+    "off_peak_free": "Free Usage",
+}
+
+
+def _fill_missing_hours(hour_map: dict[int, str]) -> dict[int, str]:
+    """Fill unobserved hours (e.g. daytime solar export hours) from neighbours."""
+    if not hour_map:
+        return {}
+    filled = dict(hour_map)
+    for hour in range(24):
+        if hour in filled:
+            continue
+        prev_cat: str | None = None
+        next_cat: str | None = None
+        for offset in range(1, 24):
+            if prev_cat is None and (hour - offset) % 24 in hour_map:
+                prev_cat = hour_map[(hour - offset) % 24]
+            if next_cat is None and (hour + offset) % 24 in hour_map:
+                next_cat = hour_map[(hour + offset) % 24]
+            if prev_cat is not None and next_cat is not None:
+                break
+        if prev_cat == next_cat and prev_cat is not None:
+            filled[hour] = prev_cat
+        elif "off_peak" in (prev_cat, next_cat):
+            filled[hour] = "off_peak"
+        elif prev_cat is not None:
+            filled[hour] = prev_cat
+        elif next_cat is not None:
+            filled[hour] = next_cat
+    return filled
+
+
+def build_tariff_schedule(
+    readings: list[dict[str, Any]] | None,
+) -> dict[str, dict[str, str]]:
+    """Learn a 24-hour weekday/weekend consumption tariff map from interval data.
+
+    Returns {"weekday": {"0": "off_peak_ev", ...}, "weekend": {"0": ...}}
+    using string hour keys for JSON/diagnostics compatibility.
+    """
+    if not isinstance(readings, list):
+        return {}
+
+    counts_all: dict[int, Counter[str]] = {hour: Counter() for hour in range(24)}
+    counts_by_type: dict[str, dict[int, Counter[str]]] = {
+        "weekday": {hour: Counter() for hour in range(24)},
+        "weekend": {hour: Counter() for hour in range(24)},
+    }
+
+    for row in readings:
+        if not isinstance(row, dict):
+            continue
+        category = normalize_usage_category(row.get("category"))
+        if category not in CONSUMPTION_TARIFF_LABELS:
+            continue
+        raw_dt = row.get("readDatetime")
+        if not raw_dt:
+            continue
+        try:
+            dt_val = parse_covau_datetime(str(raw_dt))
+        except (ValueError, TypeError):
+            continue
+        day_type = "weekend" if dt_val.weekday() >= 5 else "weekday"
+        counts_all[dt_val.hour][category] += 1
+        counts_by_type[day_type][dt_val.hour][category] += 1
+
+    base_all = {
+        hour: counter.most_common(1)[0][0]
+        for hour, counter in counts_all.items()
+        if counter
+    }
+    if not base_all:
+        return {}
+    filled_all = _fill_missing_hours(base_all)
+
+    schedule: dict[str, dict[str, str]] = {}
+    for day_type in ("weekday", "weekend"):
+        observed = {
+            hour: counter.most_common(1)[0][0]
+            for hour, counter in counts_by_type[day_type].items()
+            if counter
+        }
+        day_hours: dict[str, str] = {}
+        for hour in range(24):
+            day_hours[str(hour)] = observed.get(hour, filled_all[hour])
+        schedule[day_type] = day_hours
+    return schedule
+
+
+def _is_consumption_energy_rate(rate: dict[str, Any]) -> bool:
+    """Return True if a parsed tariff row is a consumption kWh usage rate."""
+    unit_desc = str(rate.get("unit_desc") or "").strip().lower()
+    if "kwh" not in unit_desc:
+        return False
+    slug = str(rate.get("slug") or "")
+    return not (
+        "feed_in" in slug
+        or "fit" in slug
+        or "supply" in slug
+        or "daily" in slug
+    )
+
+
+def match_rate_for_category(
+    rates: list[dict[str, Any]] | None,
+    category_key: str,
+) -> dict[str, Any] | None:
+    """Find the matching Step 1 tariff rate row for a consumption category."""
+    if not isinstance(rates, list):
+        return None
+    energy_rates = [
+        r for r in rates if isinstance(r, dict) and _is_consumption_energy_rate(r)
+    ]
+    if not energy_rates:
+        return None
+
+    candidates: list[dict[str, Any]] = []
+    for rate in energy_rates:
+        slug = str(rate.get("slug") or "")
+        if category_key == "off_peak_ev":
+            if "ev_off_peak" in slug or "off_peak_ev" in slug:
+                candidates.append(rate)
+        elif category_key == "off_peak_free":
+            if "free_usage" in slug or "off_peak_free" in slug:
+                candidates.append(rate)
+        elif category_key == "off_peak":
+            if "off_peak" in slug and "ev" not in slug and "free" not in slug:
+                candidates.append(rate)
+        elif category_key == "peak":
+            if "peak" in slug and "off_peak" not in slug:
+                candidates.append(rate)
+
+    if not candidates:
+        return None
+
+    # Prefer Step 1 when a tier has multiple steps (e.g. Free Usage Step 1 vs Step 2).
+    for candidate in candidates:
+        if "step_1" in str(candidate.get("slug") or ""):
+            return candidate
+    return candidates[0]
+
+
+def resolve_current_tariff(
+    schedule: dict[str, dict[str, str]] | None,
+    rates: list[dict[str, Any]] | None,
+    now_local: datetime,
+    *,
+    gst_inclusive: bool = True,
+) -> dict[str, Any] | None:
+    """Resolve the active tariff period and AUD/kWh rate for now_local."""
+    if not isinstance(rates, list) or not rates:
+        return None
+
+    day_type = "weekend" if now_local.weekday() >= 5 else "weekday"
+    hour_key = str(now_local.hour)
+
+    category_key: str | None = None
+    matched_rate: dict[str, Any] | None = None
+    schedule_day_type = day_type
+
+    if isinstance(schedule, dict) and isinstance(schedule.get(day_type), dict):
+        category_key = schedule[day_type].get(hour_key)
+        if category_key:
+            matched_rate = match_rate_for_category(rates, category_key)
+
+    # Flat-rate fallback if there is only a single consumption kWh rate on the plan.
+    if matched_rate is None:
+        energy_rates = [
+            r for r in rates if isinstance(r, dict) and _is_consumption_energy_rate(r)
+        ]
+        if len(energy_rates) == 1:
+            matched_rate = energy_rates[0]
+            category_key = "flat"
+            schedule_day_type = "flat"
+        else:
+            return None
+
+    if gst_inclusive:
+        raw_rate = matched_rate.get("unit_rate_inc_gst")
+        if raw_rate is None:
+            raw_rate = matched_rate.get("unit_rate_ex_gst")
+            gst_included = False
+        else:
+            gst_included = True
+    else:
+        raw_rate = matched_rate.get("unit_rate_ex_gst")
+        if raw_rate is None:
+            raw_rate = matched_rate.get("unit_rate_inc_gst")
+            gst_included = True
+        else:
+            gst_included = False
+
+    if raw_rate is None:
+        return None
+
+    unit_desc = str(matched_rate.get("unit_desc") or "").strip().lower()
+    if unit_desc.startswith("c/"):
+        rate_cents = round(float(raw_rate), 4)
+        rate_dollars = round(float(raw_rate) / 100.0, 5)
+    else:
+        rate_dollars = round(float(raw_rate), 5)
+        rate_cents = round(float(raw_rate) * 100.0, 4)
+
+    period_label = (
+        "Flat Rate"
+        if category_key == "flat"
+        else CONSUMPTION_TARIFF_LABELS.get(str(category_key), str(category_key))
+    )
+
+    return {
+        "tariff_period": period_label,
+        "category": category_key,
+        "usage_desc": matched_rate.get("usage_desc"),
+        "rate_cents_per_kwh": rate_cents,
+        "rate_dollars_per_kwh": rate_dollars,
+        "gst_included": gst_included,
+        "schedule_day_type": schedule_day_type,
+        "active_hour": now_local.hour,
+    }
 
 
 def build_daily_usage_summary(

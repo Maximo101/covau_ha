@@ -90,6 +90,7 @@ def _ensure_homeassistant_stubs() -> None:
     ha_device_reg = _make_mod("homeassistant.helpers.device_registry")
     ha_entity_reg = _make_mod("homeassistant.helpers.entity_registry")
     ha_entity_plat = _make_mod("homeassistant.helpers.entity_platform")
+    ha_event = _make_mod("homeassistant.helpers.event")
     ha_update_coord = _make_mod("homeassistant.helpers.update_coordinator")
     ha_components = _make_mod("homeassistant.components")
     ha_sensor = _make_mod("homeassistant.components.sensor")
@@ -171,6 +172,7 @@ def _ensure_homeassistant_stubs() -> None:
     ha_entity_reg.async_get = lambda hass: None  # type: ignore[attr-defined]
     ha_entity_reg.async_entries_for_device = lambda *args, **kwargs: []  # type: ignore[attr-defined]
     ha_entity_plat.AddEntitiesCallback = Any  # type: ignore[attr-defined]
+    ha_event.async_track_time_change = lambda *args, **kwargs: (lambda: None)  # type: ignore[attr-defined]
 
     class UpdateFailed(Exception):
         """Stub UpdateFailed."""
