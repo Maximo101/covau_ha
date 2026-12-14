@@ -39,108 +39,24 @@ Click **Configure** on the CovaU HA integration entry to customise:
 
 ## Historical Charts & Energy Dashboard
 
-![CovaU Daily Usage Breakdown](docs/usage.png)
+![CovaU Usage Breakdown](docs/usage.png)
 
 When **Historical Long-Term Statistics import** is enabled, CovaU HA imports finalised usage per tariff tier as external Home Assistant Long-Term Statistics (`covau_ha:<service_id>_peak`, `covau_ha:<service_id>_off_peak`, `covau_ha:<service_id>_off_peak_ev`, `covau_ha:<service_id>_off_peak_free`, and `covau_ha:<service_id>_standard_fit`).
 
-- **Energy Dashboard:** In **Settings → Dashboards → Energy**, add the consumption statistics (`Peak Usage`, `Off-Peak Usage`, `EV Off-Peak Usage`, `Free Usage`) under **Grid consumption** and `Standard FiT` under **Return to grid**.
-- **Stacked Bar Chart Card (ApexCharts Card, optional):** To reproduce the CovaU portal's exact stacked bar chart with matching colours and daily totals, install **ApexCharts Card** from HACS / Marketplace and use:
+### Adding the Built-in Dashboard Card
 
-```yaml
-type: custom:apexcharts-card
-header:
-  show: true
-  title: CovaU Daily Usage Breakdown
-graph_span: 14d
-span:
-  end: day
-apex_config:
-  chart:
-    stacked: true
-    height: 360
-  plotOptions:
-    bar:
-      columnWidth: 65%
-  xaxis:
-    type: datetime
-    labels:
-      show: true
-      format: d MMM
-      rotate: -45
-      rotateAlways: true
-  tooltip:
-    shared: true
-    intersect: false
-    x:
-      format: ddd d MMM yyyy
-  yaxis:
-    title:
-      text: Consumption (kWh)
-series:
-  - entity: covau_ha:<service_id>_peak
-    name: Peak
-    type: column
-    color: "#152242"
-    statistics:
-      type: change
-      period: day
-      align: start
-  - entity: covau_ha:<service_id>_off_peak
-    name: Off-Peak
-    type: column
-    color: "#f59e0b"
-    statistics:
-      type: change
-      period: day
-      align: start
-  - entity: covau_ha:<service_id>_off_peak_ev
-    name: EV Off-Peak
-    type: column
-    color: "#38bdf8"
-    statistics:
-      type: change
-      period: day
-      align: start
-  - entity: covau_ha:<service_id>_off_peak_free
-    name: Free Usage
-    type: column
-    color: "#1d8cf8"
-    statistics:
-      type: change
-      period: day
-      align: start
-  - entity: covau_ha:<service_id>_standard_fit
-    name: Standard FiT
-    type: column
-    color: "#00a843"
-    statistics:
-      type: change
-      period: day
-      align: start
-```
+CovaU HA bundles its own **CovaU Usage Breakdown** card — no YAML, service ID lookup, or third-party frontend cards required:
 
-- **Built-in Bar Chart Card (no custom cards):** Alternatively, use Home Assistant's native **Statistics Graph** card (grouped bars):
+1. Open any Home Assistant dashboard and click **Edit** (pencil icon) → **Add Card**.
+2. Switch to the **By card** tab and search for **CovaU**.
+3. Click **CovaU Usage Breakdown** — it automatically discovers your CovaU Long-Term Statistics and renders the stacked bar chart with CovaU's colours, a **Daily / Hourly** toggle, clickable legend filters, and hover tooltips showing combined totals.
+4. Click **Save** (or customise the title, default view, days to show, chart height, or service in the visual card editor).
 
-```yaml
-type: statistics-graph
-title: CovaU Daily Usage Breakdown
-chart_type: bar
-period: day
-days_to_show: 14
-stat_types:
-  - change
-entities:
-  - entity: covau_ha:<service_id>_peak
-    name: Peak
-  - entity: covau_ha:<service_id>_off_peak
-    name: Off-Peak
-  - entity: covau_ha:<service_id>_off_peak_ev
-    name: EV Off-Peak
-  - entity: covau_ha:<service_id>_off_peak_free
-    name: Free Usage
-  - entity: covau_ha:<service_id>_standard_fit
-    name: Standard FiT
-```
+![Adding the CovaU Usage Breakdown card](docs/card.png)
+
+### Energy Dashboard
+
+In **Settings → Dashboards → Energy**, add your consumption statistics (`Peak Usage`, `Off-Peak Usage`, `EV Off-Peak Usage`, `Free Usage`) under **Grid consumption** — selecting **Current Tariff** (`AUD/kWh`) under **Use an entity with current price** — and add `Standard FiT` under **Return to grid**.
 
 ## Installation
 

@@ -1,7 +1,7 @@
 {
   "domain": "covau_ha",
   "name": "CovaU Energy Dashboard",
-  "after_dependencies": ["recorder"],
+  "after_dependencies": ["frontend", "http", "recorder"],
   "codeowners": ["@pvandenh"],
   "config_flow": true,
   "dependencies": [],

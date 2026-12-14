@@ -9,6 +9,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .const import DOMAIN
 from .coordinator import CovauCoordinator
+from .frontend import async_register_frontend
 
 type CovauConfigEntry = ConfigEntry[CovauCoordinator]
 
@@ -42,6 +43,8 @@ async def _async_update_listener(
 
 async def async_setup_entry(hass: HomeAssistant, entry: CovauConfigEntry) -> bool:
     """Set up CovaU HA from a config entry."""
+    await async_register_frontend(hass)
+
     coordinator = CovauCoordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
 
