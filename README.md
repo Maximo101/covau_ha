@@ -2,7 +2,7 @@
 
 A custom [Home Assistant](https://www.home-assistant.io/) integration that pulls billing, usage, and tariff data from the [CovaU](https://www.myaccount.covau.com.au) customer portal into Home Assistant sensors.
 
-> **Status:** Active community fork of [`pvandenh/covau_ha`](https://github.com/pvandenh/covau_ha), maintained by `@Maximo101` (modified December 2026 under GPL-3.0). The CovaU portal has no public/documented API — this integration talks to the same internal endpoints the customer web portal uses, reverse-engineered from browser traffic. Endpoints may change without notice.
+> **Status:** Early release (v0.1.0). The CovaU portal has no public/documented API — this integration talks to the same internal endpoints the customer web portal uses, reverse-engineered from browser traffic. Endpoints may change without notice.
 
 ## Features
 
@@ -59,7 +59,7 @@ Sensitive fields (login credentials, account numbers, session cookies, meter/sit
 ## Credits & Licence
 
 - Originally created by [`pvandenh`](https://github.com/pvandenh/covau_ha).
-- Maintained and extended in this fork by [`@Maximo101`](https://github.com/Maximo101/covau_ha) (modified 2026-12-14).
+- Maintained and contributed to by the community (modified 2026-12-14). Contributors: [`Maximo101`](https://github.com/Maximo101).
 - Released under the [GNU General Public License v3.0](LICENSE).
 
 ## Disclaimer
