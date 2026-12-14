@@ -32,14 +32,13 @@ The **Current Cycle Usage** sensor also exposes `billing_cycle_day_counter` as a
 
 ## Installation
 
-### HACS (recommended)
+### Home Assistant Marketplace (recommended)
 
-1. Open HACS in your Home Assistant instance.
-2. Click **⋮ → Custom repositories**.
-3. Add `https://github.com/Maximo101/covau_ha` with category **Integration**.
-4. Search for **CovaU Energy Dashboard** and install it.
-5. Restart Home Assistant.
-6. Go to **Settings → Devices & Services → Add integration** and search for **CovaU**.
+1. In Home Assistant, go to **Settings → Marketplace → Add from link** (or in HACS, click **⋮ → Custom repositories** with category **Integration**).
+2. Add `https://github.com/pvandenh/covau_ha`.
+3. Search for **CovaU Energy Dashboard** and install it.
+4. Restart Home Assistant.
+5. Go to **Settings → Devices & Services → Add integration** and search for **CovaU**.
 
 ### Manual
 

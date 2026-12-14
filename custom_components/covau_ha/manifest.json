@@ -1,13 +1,13 @@
 {
   "domain": "covau_ha",
   "name": "CovaU Energy Dashboard",
-  "codeowners": ["@Maximo101"],
+  "codeowners": ["@pvandenh"],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/Maximo101/covau_ha",
+  "documentation": "https://github.com/pvandenh/covau_ha",
   "integration_type": "service",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/Maximo101/covau_ha/issues",
+  "issue_tracker": "https://github.com/pvandenh/covau_ha/issues",
   "requirements": [],
   "version": "0.1.0"
 }
