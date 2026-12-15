@@ -8,6 +8,21 @@
           "account_no": "Account Number",
           "password": "Password"
         }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate CovaU HA",
+        "description": "Your CovaU session for account {account_no} could not be authorised. Enter your updated password.",
+        "data": {
+          "password": "Password"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure CovaU HA",
+        "description": "Update your CovaU customer portal credentials.",
+        "data": {
+          "account_no": "Account Number",
+          "password": "Password"
+        }
       }
     },
     "error": {
@@ -16,7 +31,10 @@
       "unknown": "Unexpected error"
     },
     "abort": {
-      "already_configured": "This CovaU account is already configured"
+      "already_configured": "This CovaU account is already configured",
+      "reauth_successful": "Re-authentication was successful",
+      "reconfigure_successful": "Reconfiguration was successful",
+      "wrong_account": "The account number must match the existing CovaU configuration"
     }
   },
   "entity": {
@@ -37,7 +55,7 @@
         "name": "Last Invoice Amount"
       },
       "todays_billing_day": {
-        "name": "Todays Billing Day"
+        "name": "Today's Billing Day"
       },
       "period_peak_usage": {
         "name": "Period Peak Usage"

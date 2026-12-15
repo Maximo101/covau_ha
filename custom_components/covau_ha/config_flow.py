@@ -1,28 +1,53 @@
 """Config flow for CovaU HA."""
+
 from __future__ import annotations
 
+from collections.abc import Mapping
 import logging
 from typing import Any
 
 import voluptuous as vol
-from homeassistant import config_entries
-from homeassistant.data_entry_flow import FlowResult
-from homeassistant.helpers import selector
 
-from .api import CovauAuthError, CovauClient
+from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.helpers import selector
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
+
+from .api import CovauApiError, CovauAuthError, CovauClient
 from .const import CONF_ACCOUNT_NO, CONF_PASSWORD, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
+_PASSWORD_SELECTOR = selector.TextSelector(
+    selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+)
 
-class CovauConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+
+class CovauConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for CovaU HA."""
 
     VERSION = 1
 
+    async def _async_validate_credentials(
+        self, account_no: str, password: str
+    ) -> dict[str, str]:
+        """Validate CovaU portal credentials and return any form errors."""
+        errors: dict[str, str] = {}
+        client = CovauClient(session=async_create_clientsession(self.hass))
+        try:
+            await client.authenticate(account_no, password)
+        except CovauAuthError:
+            errors["base"] = "invalid_auth"
+        except CovauApiError as err:
+            _LOGGER.warning("CovaU connection failure during config flow: %s", err)
+            errors["base"] = "cannot_connect"
+        except Exception:  # noqa: BLE001 - HA config flow maps unexpected errors.
+            _LOGGER.exception("Unexpected CovaU setup failure")
+            errors["base"] = "unknown"
+        return errors
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Handle the initial setup step."""
         errors: dict[str, str] = {}
 
@@ -33,15 +58,8 @@ class CovauConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             await self.async_set_unique_id(account_no)
             self._abort_if_unique_id_configured()
 
-            client = CovauClient()
-            try:
-                await client.authenticate(account_no, password)
-            except CovauAuthError:
-                errors["base"] = "invalid_auth"
-            except Exception as err:  # noqa: BLE001 - HA config flow maps this.
-                _LOGGER.exception("Unexpected CovaU setup failure: %s", err)
-                errors["base"] = "cannot_connect"
-            else:
+            errors = await self._async_validate_credentials(account_no, password)
+            if not errors:
                 return self.async_create_entry(
                     title=f"CovaU ({account_no})",
                     data={
@@ -49,19 +67,83 @@ class CovauConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         CONF_PASSWORD: password,
                     },
                 )
-            finally:
-                await client.close()
 
         return self.async_show_form(
             step_id="user",
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_ACCOUNT_NO): str,
-                    vol.Required(CONF_PASSWORD): selector.TextSelector(
-                        selector.TextSelectorConfig(
-                            type=selector.TextSelectorType.PASSWORD
-                        )
-                    ),
+                    vol.Required(CONF_PASSWORD): _PASSWORD_SELECTOR,
+                }
+            ),
+            errors=errors,
+        )
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """Handle re-authentication when stored credentials fail."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Confirm updated credentials for re-authentication."""
+        errors: dict[str, str] = {}
+        reauth_entry = self._get_reauth_entry()
+        account_no = str(reauth_entry.data[CONF_ACCOUNT_NO])
+
+        if user_input is not None:
+            password = str(user_input[CONF_PASSWORD])
+            errors = await self._async_validate_credentials(account_no, password)
+            if not errors:
+                return self.async_update_reload_and_abort(
+                    reauth_entry,
+                    data_updates={CONF_PASSWORD: password},
+                )
+
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            description_placeholders={"account_no": account_no},
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_PASSWORD): _PASSWORD_SELECTOR,
+                }
+            ),
+            errors=errors,
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Handle reconfiguration of an existing CovaU entry."""
+        errors: dict[str, str] = {}
+        reconfigure_entry = self._get_reconfigure_entry()
+        current_account_no = str(reconfigure_entry.data[CONF_ACCOUNT_NO])
+
+        if user_input is not None:
+            account_no = str(user_input[CONF_ACCOUNT_NO]).strip()
+            password = str(user_input[CONF_PASSWORD])
+
+            await self.async_set_unique_id(account_no)
+            self._abort_if_unique_id_mismatch(reason="wrong_account")
+
+            errors = await self._async_validate_credentials(account_no, password)
+            if not errors:
+                return self.async_update_reload_and_abort(
+                    reconfigure_entry,
+                    data_updates={
+                        CONF_ACCOUNT_NO: account_no,
+                        CONF_PASSWORD: password,
+                    },
+                )
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_ACCOUNT_NO, default=current_account_no): str,
+                    vol.Required(CONF_PASSWORD): _PASSWORD_SELECTOR,
                 }
             ),
             errors=errors,

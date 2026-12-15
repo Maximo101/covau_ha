@@ -1,0 +1,216 @@
+"""Unit tests for the CovaU API client and parsing helpers."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import date, datetime
+from typing import Any
+
+import aiohttp
+import pytest
+
+from custom_components.covau_ha.api import (
+    CovauApiError,
+    CovauAuthError,
+    CovauClient,
+    CovauSessionExpired,
+    _parse_covau_amount,
+    build_daily_usage_summary,
+    normalize_usage_summary,
+    parse_covau_datetime,
+    redact_sensitive,
+)
+
+
+class _FakeResponse:
+    """Minimal async context manager emulating an aiohttp response."""
+
+    def __init__(
+        self,
+        *,
+        status: int = 200,
+        json_data: Any = None,
+        content_length: int | None = 10,
+        raise_on_json: Exception | None = None,
+    ) -> None:
+        self.status = status
+        self._json_data = json_data
+        self.content_length = content_length
+        self._raise_on_json = raise_on_json
+
+    async def __aenter__(self) -> _FakeResponse:
+        return self
+
+    async def __aexit__(self, *args: Any) -> None:
+        return None
+
+    def raise_for_status(self) -> None:
+        if self.status >= 400:
+            raise aiohttp.ClientResponseError(
+                None, (), status=self.status, message="HTTP error"
+            )
+
+    async def json(self, content_type: Any = None) -> Any:
+        if self._raise_on_json:
+            raise self._raise_on_json
+        return self._json_data
+
+
+class _FakeSession:
+    """Minimal session stub recording requests and returning queued responses."""
+
+    def __init__(self, responses: list[Any]) -> None:
+        self._responses = list(responses)
+        self.calls: list[dict[str, Any]] = []
+        self.closed = False
+
+    def request(self, method: str, url: str, **kwargs: Any) -> Any:
+        self.calls.append({"method": method, "url": url, **kwargs})
+        item = self._responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def test_parse_covau_amount() -> None:
+    assert _parse_covau_amount("39.16") == 39.16
+    assert _parse_covau_amount("$1,234.56") == 1234.56
+    assert _parse_covau_amount("None") is None
+    assert _parse_covau_amount("none") is None
+    assert _parse_covau_amount("") is None
+    assert _parse_covau_amount(None) is None
+    assert _parse_covau_amount("not-a-number") is None
+
+
+def test_normalize_usage_summary() -> None:
+    raw = {
+        "unitsPerDay": "42.50",
+        "costPerDay": "$4.10",
+        "lastInvoiceAmount": "None",
+        "currentCost": "$12.30",
+        "projectedCost": "$125.00",
+        "periodDays": "30",
+        "currentDays": "3",
+        "uomCode": "KWh",
+        "lastInvoiceDate": "01 Nov",
+    }
+    normalized = normalize_usage_summary(raw)
+    assert normalized is not None
+    assert normalized["unitsPerDay"] == 42.5
+    assert normalized["costPerDay"] == 4.1
+    assert normalized["lastInvoiceAmount"] is None
+    assert normalized["currentCost"] == 12.3
+    assert normalized["projectedCost"] == 125.0
+    assert normalized["periodDays"] == 30.0
+    assert normalized["currentDays"] == 3.0
+    assert normalized["uomCode"] == "kWh"
+    assert normalized["lastInvoiceDate"] == "01 Nov"
+
+
+def test_build_daily_usage_summary() -> None:
+    readings = [
+        {"category": "Peak", "readValue": "10.5", "netAmount": "4.20"},
+        {"category": "Off-Peak", "readValue": "20.0", "netAmount": "3.00"},
+        {"category": "Off Peak", "readValue": "5.5", "netAmount": "0.85"},
+        {"category": "Standard FiT", "readValue": "8.0", "netAmount": "-0.40"},
+        {"category": "Daily", "readValue": "0.0000", "netAmount": "1.50"},
+    ]
+    totals = build_daily_usage_summary(readings)
+    assert totals["peak"] == pytest.approx(10.5)
+    assert totals["peak_cost"] == pytest.approx(4.20)
+    assert totals["off_peak"] == pytest.approx(25.5)
+    assert totals["off_peak_cost"] == pytest.approx(3.85)
+    assert totals["standard_fit"] == pytest.approx(8.0)
+    assert totals["standard_fit_credit"] == pytest.approx(-0.40)
+    assert totals["supply_charge_cost"] == pytest.approx(1.50)
+
+
+def test_build_daily_usage_summary_handles_non_list() -> None:
+    totals = build_daily_usage_summary({"success": False})  # type: ignore[arg-type]
+    assert all(val == 0.0 for val in totals.values())
+
+
+def test_parse_covau_datetime_month_first() -> None:
+    parsed = parse_covau_datetime("07/02/2026 00:00:00")
+    assert parsed == datetime(2026, 7, 2, 0, 0, 0)
+
+
+def test_redact_sensitive_case_insensitive_nested() -> None:
+    payload = {
+        "account_no": "SYNTH001",
+        "Password": "secret",
+        "customer": {
+            "customerName": "Test Person",
+            "emailAddress": "test@example.invalid",
+            "nmi": "1234567890",
+            "siteId": "999999",
+        },
+        "items": [{"covauToken": "tok", "safeField": "ok"}],
+    }
+    redacted = redact_sensitive(payload)
+    assert redacted["account_no"] == "**REDACTED**"
+    assert redacted["Password"] == "**REDACTED**"
+    assert redacted["customer"]["customerName"] == "**REDACTED**"
+    assert redacted["customer"]["emailAddress"] == "**REDACTED**"
+    assert redacted["customer"]["nmi"] == "**REDACTED**"
+    assert redacted["customer"]["siteId"] == "**REDACTED**"
+    assert redacted["items"][0]["covauToken"] == "**REDACTED**"
+    assert redacted["items"][0]["safeField"] == "ok"
+
+
+def test_authenticate_401_raises_auth_error_not_session_expired() -> None:
+    session = _FakeSession([_FakeResponse(status=401)])
+    client = CovauClient(session=session)  # type: ignore[arg-type]
+
+    with pytest.raises(CovauAuthError) as exc_info:
+        asyncio.run(client.authenticate("SYNTH001", "wrong"))
+
+    assert type(exc_info.value) is CovauAuthError
+    assert not isinstance(exc_info.value, CovauSessionExpired)
+    assert client.is_authenticated is False
+
+
+def test_authenticate_success_false_raises_auth_error() -> None:
+    session = _FakeSession(
+        [_FakeResponse(status=200, json_data={"success": False, "message": "Denied"})]
+    )
+    client = CovauClient(session=session)  # type: ignore[arg-type]
+
+    with pytest.raises(CovauAuthError, match="Denied"):
+        asyncio.run(client.authenticate("SYNTH001", "wrong"))
+    assert client.is_authenticated is False
+
+
+def test_network_error_wrapped_as_covau_api_error() -> None:
+    session = _FakeSession([aiohttp.ClientError("network down")])
+    client = CovauClient(session=session)  # type: ignore[arg-type]
+
+    with pytest.raises(CovauApiError, match="Error communicating with CovaU"):
+        asyncio.run(client.get_customer())
+
+
+def test_timeout_error_wrapped_as_covau_api_error() -> None:
+    session = _FakeSession([TimeoutError("timed out")])
+    client = CovauClient(session=session)  # type: ignore[arg-type]
+
+    with pytest.raises(CovauApiError, match="Error communicating with CovaU"):
+        asyncio.run(client.get_customer())
+
+
+def test_get_usage_daily_uses_provided_end_date() -> None:
+    session = _FakeSession([_FakeResponse(status=200, json_data=[])])
+    client = CovauClient(session=session)  # type: ignore[arg-type]
+
+    asyncio.run(
+        client.get_usage_daily("100001", days=10, end_date=date(2026, 12, 14))
+    )
+
+    assert len(session.calls) == 1
+    assert session.calls[0]["params"] == {
+        "seqProductItemId": "100001",
+        "startDate": "2026-12-04",
+        "endDate": "2026-12-14",
+    }
