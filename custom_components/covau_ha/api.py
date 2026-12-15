@@ -461,6 +461,96 @@ def is_consumption_energy_rate(rate: dict[str, Any]) -> bool:
 _is_consumption_energy_rate = is_consumption_energy_rate
 
 
+def is_fit_energy_rate(rate: dict[str, Any]) -> bool:
+    """Return True if a parsed tariff row is a solar feed-in kWh rate."""
+    unit_desc = str(rate.get("unit_desc") or "").strip().lower()
+    if "kwh" not in unit_desc:
+        return False
+    slug = str(rate.get("slug") or "")
+    if "supply" in slug or "daily" in slug:
+        return False
+    return "feed_in" in slug or "fit" in slug
+
+
+def _prefer_step_1(candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Prefer a Step 1 rate row when a tariff tier has multiple volume steps."""
+    if not candidates:
+        return None
+    for candidate in candidates:
+        if "step_1" in str(candidate.get("slug") or ""):
+            return candidate
+    return candidates[0]
+
+
+_TIME_WINDOW_PART_RE = re.compile(
+    r"^\s*(\d{1,2})(?::(\d{2}))?\s*-\s*(\d{1,2})(?::(\d{2}))?\s*$"
+)
+
+
+def parse_time_windows(spec: str | None) -> list[tuple[int, int]]:
+    """Parse comma- or semicolon-separated 24-hour time ranges into minute pairs.
+
+    Accepts formats such as ``"18:00-21:00"``, ``"11-14"``, or
+    ``"07:00-09:00, 17:30-21:00"`` (and ``24:00`` as end-of-day).
+    Raises ``ValueError`` for invalid syntax or out-of-range times.
+    """
+    if spec is None:
+        return []
+    cleaned = str(spec).strip()
+    if not cleaned:
+        return []
+
+    windows: list[tuple[int, int]] = []
+    for raw_part in re.split(r"[,;]+", cleaned):
+        part = raw_part.strip()
+        if not part:
+            continue
+        match = _TIME_WINDOW_PART_RE.match(part)
+        if not match:
+            raise ValueError(f"Invalid time window: {part!r}")
+        sh, sm_str, eh, em_str = match.groups()
+        start_h = int(sh)
+        start_m = int(sm_str) if sm_str is not None else 0
+        end_h = int(eh)
+        end_m = int(em_str) if em_str is not None else 0
+
+        if not (0 <= start_h <= 23 and 0 <= start_m <= 59):
+            raise ValueError(f"Invalid start time in window: {part!r}")
+        if end_h == 24 and end_m == 0:
+            end_total = 24 * 60
+        elif 0 <= end_h <= 23 and 0 <= end_m <= 59:
+            end_total = end_h * 60 + end_m
+        else:
+            raise ValueError(f"Invalid end time in window: {part!r}")
+
+        start_total = start_h * 60 + start_m
+        if start_total == end_total:
+            raise ValueError(f"Time window cannot be empty: {part!r}")
+        windows.append((start_total, end_total))
+
+    if not windows:
+        raise ValueError(f"Invalid time window specification: {spec!r}")
+    return windows
+
+
+def is_in_time_windows(
+    now_local: datetime, windows: list[tuple[int, int]]
+) -> bool:
+    """Return True if now_local falls within any parsed (start_min, end_min) range."""
+    if not windows:
+        return False
+    minute_of_day = now_local.hour * 60 + now_local.minute
+    for start_min, end_min in windows:
+        if start_min < end_min:
+            if start_min <= minute_of_day < end_min:
+                return True
+        else:
+            # Wrap-around window crossing midnight (e.g. 22:00-06:00).
+            if minute_of_day >= start_min or minute_of_day < end_min:
+                return True
+    return False
+
+
 def match_rate_for_category(
     rates: list[dict[str, Any]] | None,
     category_key: str,
@@ -575,6 +665,200 @@ def resolve_current_tariff(
         "rate_dollars_per_kwh": rate_dollars,
         "gst_included": gst_included,
         "schedule_day_type": schedule_day_type,
+        "active_hour": now_local.hour,
+    }
+
+
+def _extract_rate_values(
+    matched_rate: dict[str, Any],
+    *,
+    gst_inclusive: bool,
+    absolute: bool = False,
+) -> tuple[float, float, bool] | None:
+    """Return (rate_cents_per_kwh, rate_dollars_per_kwh, gst_included) for a rate row."""
+    if gst_inclusive:
+        raw_rate = matched_rate.get("unit_rate_inc_gst")
+        if raw_rate is None:
+            raw_rate = matched_rate.get("unit_rate_ex_gst")
+            gst_included = False
+        else:
+            gst_included = True
+    else:
+        raw_rate = matched_rate.get("unit_rate_ex_gst")
+        if raw_rate is None:
+            raw_rate = matched_rate.get("unit_rate_inc_gst")
+            gst_included = True
+        else:
+            gst_included = False
+
+    if raw_rate is None:
+        return None
+
+    value = abs(float(raw_rate)) if absolute else float(raw_rate)
+    unit_desc = str(matched_rate.get("unit_desc") or "").strip().lower()
+    if unit_desc.startswith("c/"):
+        rate_cents = round(value, 4)
+        rate_dollars = round(value / 100.0, 5)
+    else:
+        rate_dollars = round(value, 5)
+        rate_cents = round(value * 100.0, 4)
+    return rate_cents, rate_dollars, gst_included
+
+
+def resolve_current_fit_price(
+    rates: list[dict[str, Any]] | None,
+    now_local: datetime,
+    *,
+    gst_inclusive: bool = True,
+    peak_window: str | None = None,
+    low_window: str | None = None,
+    low_rate_cents: float | None = None,
+) -> dict[str, Any] | None:
+    """Resolve the active solar Feed-in Tariff (FiT) price in positive AUD/kWh.
+
+    Supports flat FiT plans automatically, 2-tier Peak/Off-Peak FiT plans
+    (e.g. SolarMax_26) via ``peak_window``, and 3-tier plans with a midday
+    zero/low-FiT window (e.g. 11:00-14:00) via ``low_window`` + ``low_rate_cents``.
+    """
+    if not isinstance(rates, list) or not rates:
+        return None
+
+    fit_rates = [
+        r for r in rates if isinstance(r, dict) and is_fit_energy_rate(r)
+    ]
+    if not fit_rates:
+        return None
+
+    peak_candidates: list[dict[str, Any]] = []
+    off_peak_candidates: list[dict[str, Any]] = []
+    low_candidates: list[dict[str, Any]] = []
+    other_candidates: list[dict[str, Any]] = []
+
+    for rate in fit_rates:
+        slug = str(rate.get("slug") or "")
+        if "off_peak" in slug:
+            off_peak_candidates.append(rate)
+        elif "peak" in slug:
+            peak_candidates.append(rate)
+        elif any(
+            token in slug
+            for token in ("free", "zero", "solar_sponge", "sponge", "shoulder")
+        ):
+            low_candidates.append(rate)
+        else:
+            other_candidates.append(rate)
+
+    peak_rate = _prefer_step_1(peak_candidates)
+    off_peak_rate = _prefer_step_1(off_peak_candidates)
+    low_api_rate = _prefer_step_1(low_candidates)
+    default_rate = (
+        off_peak_rate
+        or _prefer_step_1(other_candidates)
+        or _prefer_step_1(fit_rates)
+    )
+    if default_rate is None:
+        return None
+
+    try:
+        parsed_peak = parse_time_windows(peak_window)
+    except ValueError:
+        parsed_peak = []
+    try:
+        parsed_low = parse_time_windows(low_window)
+    except ValueError:
+        parsed_low = []
+
+    peak_spec = (peak_window or "").strip() or None
+    low_spec = (low_window or "").strip() or None
+
+    # 1. Peak FiT window
+    if parsed_peak and is_in_time_windows(now_local, parsed_peak):
+        matched = peak_rate or default_rate
+        extracted = _extract_rate_values(
+            matched, gst_inclusive=gst_inclusive, absolute=True
+        )
+        if extracted is None:
+            return None
+        rate_cents, rate_dollars, gst_included = extracted
+        return {
+            "fit_period": "Feed-in Peak" if peak_rate is not None else "Standard FiT",
+            "usage_desc": matched.get("usage_desc"),
+            "rate_cents_per_kwh": rate_cents,
+            "rate_dollars_per_kwh": rate_dollars,
+            "gst_included": gst_included,
+            "peak_window": peak_spec,
+            "low_window": low_spec,
+            "active_hour": now_local.hour,
+        }
+
+    # 2. Low/Zero FiT window (e.g. midday free-energy / solar-sponge window)
+    if parsed_low and is_in_time_windows(now_local, parsed_low):
+        if low_rate_cents is not None:
+            rate_cents = round(abs(float(low_rate_cents)), 4)
+            rate_dollars = round(rate_cents / 100.0, 5)
+            return {
+                "fit_period": "Feed-in Zero" if rate_cents == 0 else "Feed-in Low",
+                "usage_desc": (
+                    low_api_rate.get("usage_desc")
+                    if low_api_rate is not None
+                    else "Configured Low/Zero FiT"
+                ),
+                "rate_cents_per_kwh": rate_cents,
+                "rate_dollars_per_kwh": rate_dollars,
+                "gst_included": False,
+                "peak_window": peak_spec,
+                "low_window": low_spec,
+                "active_hour": now_local.hour,
+            }
+        if low_api_rate is not None:
+            extracted = _extract_rate_values(
+                low_api_rate, gst_inclusive=gst_inclusive, absolute=True
+            )
+            if extracted is not None:
+                rate_cents, rate_dollars, gst_included = extracted
+                return {
+                    "fit_period": (
+                        "Feed-in Zero" if rate_cents == 0 else "Feed-in Low"
+                    ),
+                    "usage_desc": low_api_rate.get("usage_desc"),
+                    "rate_cents_per_kwh": rate_cents,
+                    "rate_dollars_per_kwh": rate_dollars,
+                    "gst_included": gst_included,
+                    "peak_window": peak_spec,
+                    "low_window": low_spec,
+                    "active_hour": now_local.hour,
+                }
+        return {
+            "fit_period": "Feed-in Zero",
+            "usage_desc": "Configured Low/Zero FiT",
+            "rate_cents_per_kwh": 0.0,
+            "rate_dollars_per_kwh": 0.0,
+            "gst_included": False,
+            "peak_window": peak_spec,
+            "low_window": low_spec,
+            "active_hour": now_local.hour,
+        }
+
+    # 3. Default / Off-Peak / Flat FiT
+    extracted = _extract_rate_values(
+        default_rate, gst_inclusive=gst_inclusive, absolute=True
+    )
+    if extracted is None:
+        return None
+    rate_cents, rate_dollars, gst_included = extracted
+    fit_period = (
+        "Feed-in Off-Peak"
+        if (peak_rate is not None and off_peak_rate is not None)
+        else "Flat FiT"
+    )
+    return {
+        "fit_period": fit_period,
+        "usage_desc": default_rate.get("usage_desc"),
+        "rate_cents_per_kwh": rate_cents,
+        "rate_dollars_per_kwh": rate_dollars,
+        "gst_included": gst_included,
+        "peak_window": peak_spec,
+        "low_window": low_spec,
         "active_hour": now_local.hour,
     }
 

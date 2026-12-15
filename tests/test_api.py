@@ -521,3 +521,121 @@ def test_refresh_session_marks_client_authenticated() -> None:
     assert result is not None
     assert result["success"] is True
     assert client.is_authenticated is True
+
+
+def test_parse_time_windows_and_membership() -> None:
+    from custom_components.covau_ha.api import is_in_time_windows, parse_time_windows
+
+    assert parse_time_windows("") == []
+    assert parse_time_windows(None) == []
+    assert parse_time_windows("18:00-21:00") == [(1080, 1260)]
+    assert parse_time_windows("11-14") == [(660, 840)]
+    assert parse_time_windows("07:00-09:00, 17:30-24:00") == [
+        (420, 540),
+        (1050, 1440),
+    ]
+
+    wrap = parse_time_windows("22:00-06:00")
+    assert is_in_time_windows(datetime(2026, 12, 15, 23, 0), wrap) is True
+    assert is_in_time_windows(datetime(2026, 12, 15, 5, 59), wrap) is True
+    assert is_in_time_windows(datetime(2026, 12, 15, 6, 0), wrap) is False
+
+    for bad in ("25:00-26:00", "18:00", "18:00-18:00", "abc", "18:60-21:00"):
+        with pytest.raises(ValueError):
+            parse_time_windows(bad)
+
+
+def test_resolve_current_fit_price_flat_two_tier_and_three_tier() -> None:
+    from custom_components.covau_ha.api import resolve_current_fit_price
+
+    # 1. Flat FiT plan (no windows configured)
+    flat_rates = [
+        {
+            "slug": "standard_feed_in",
+            "usage_desc": "Standard Feed-in",
+            "unit_desc": "c/kWh",
+            "unit_rate_ex_gst": -6.0,
+            "unit_rate_inc_gst": None,
+        }
+    ]
+    flat = resolve_current_fit_price(flat_rates, datetime(2026, 12, 15, 13, 0))
+    assert flat is not None
+    assert flat["fit_period"] == "Flat FiT"
+    assert flat["rate_dollars_per_kwh"] == 0.06
+    assert flat["rate_cents_per_kwh"] == 6.0
+
+    # 2. SolarMax-style ToU FiT + 3rd midday zero/low window
+    tou_rates = [
+        {
+            "slug": "feed_in_off_peak_step_1",
+            "usage_desc": "Feed-in Off Peak - Step 1",
+            "unit_desc": "c/kWh",
+            "unit_rate_ex_gst": -5.0,
+            "unit_rate_inc_gst": None,
+        },
+        {
+            "slug": "feed_in_peak_step_1",
+            "usage_desc": "Feed-in Peak - Step 1",
+            "unit_desc": "c/kWh",
+            "unit_rate_ex_gst": -15.0,
+            "unit_rate_inc_gst": None,
+        },
+        {
+            "slug": "feed_in_peak_step_2",
+            "usage_desc": "Feed-in Peak - Step 2",
+            "unit_desc": "c/kWh",
+            "unit_rate_ex_gst": -5.0,
+            "unit_rate_inc_gst": None,
+        },
+    ]
+
+    # Peak window 18:00-21:00 -> 0.15 AUD/kWh (Step 1 preferred over Step 2)
+    peak = resolve_current_fit_price(
+        tou_rates,
+        datetime(2026, 12, 15, 18, 30),
+        peak_window="18:00-21:00",
+        low_window="11:00-14:00",
+        low_rate_cents=0.0,
+    )
+    assert peak is not None
+    assert peak["fit_period"] == "Feed-in Peak"
+    assert peak["rate_dollars_per_kwh"] == 0.15
+
+    # Low/Zero 3rd window 11:00-14:00 -> 0.0 AUD/kWh
+    zero = resolve_current_fit_price(
+        tou_rates,
+        datetime(2026, 12, 15, 12, 0),
+        peak_window="18:00-21:00",
+        low_window="11:00-14:00",
+        low_rate_cents=0.0,
+    )
+    assert zero is not None
+    assert zero["fit_period"] == "Feed-in Zero"
+    assert zero["rate_dollars_per_kwh"] == 0.0
+
+    # Low 3rd window with non-zero low rate (e.g. 2.0 c/kWh)
+    low = resolve_current_fit_price(
+        tou_rates,
+        datetime(2026, 12, 15, 12, 0),
+        peak_window="18:00-21:00",
+        low_window="11:00-14:00",
+        low_rate_cents=2.0,
+    )
+    assert low is not None
+    assert low["fit_period"] == "Feed-in Low"
+    assert low["rate_dollars_per_kwh"] == 0.02
+
+    # Off-peak outside both windows -> 0.05 AUD/kWh
+    off_peak = resolve_current_fit_price(
+        tou_rates,
+        datetime(2026, 12, 15, 21, 0),
+        peak_window="18:00-21:00",
+        low_window="11:00-14:00",
+        low_rate_cents=0.0,
+    )
+    assert off_peak is not None
+    assert off_peak["fit_period"] == "Feed-in Off-Peak"
+    assert off_peak["rate_dollars_per_kwh"] == 0.05
+
+    # Non-solar service (no FiT rates) -> None
+    assert resolve_current_fit_price([], datetime(2026, 12, 15, 12, 0)) is None

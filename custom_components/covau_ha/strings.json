@@ -46,15 +46,24 @@
           "scan_interval": "Polling interval (minutes)",
           "gst_inclusive": "Display tariff rates including GST",
           "statistics_mode": "Historical Long-Term Statistics import",
-          "statistics_backfill_days": "Initial hourly backfill window (days)"
+          "statistics_backfill_days": "Initial hourly backfill window (days)",
+          "fit_peak_window": "Peak FiT window (optional, 24h)",
+          "fit_low_window": "Low/zero FiT window (optional, 24h)",
+          "fit_low_rate": "Low/zero FiT rate (c/kWh)"
         },
         "data_description": {
           "scan_interval": "How often to poll the CovaU customer portal (15 to 1440 minutes).",
           "gst_inclusive": "When disabled, tariff rate sensors display GST-exclusive values where available.",
           "statistics_mode": "Import finalised historical readings into Home Assistant Long-Term Statistics for the Energy Dashboard and stacked bar charts.",
-          "statistics_backfill_days": "Number of finalised past days to fetch when Hourly statistics import runs for the first time (1 to 31 days)."
+          "statistics_backfill_days": "Number of finalised past days to fetch when Hourly statistics import runs for the first time (1 to 31 days).",
+          "fit_peak_window": "Time range(s) when Peak Feed-in Tariff applies, e.g. 18:00-21:00. Leave blank for flat FiT plans. Rate is pulled automatically from CovaU.",
+          "fit_low_window": "Optional 3rd FiT period (e.g. 11:00-14:00 for a zero/low solar sponge window). Multiple ranges can be comma-separated.",
+          "fit_low_rate": "Export credit in c/kWh during the low/zero FiT window (default 0.0 c/kWh)."
         }
       }
+    },
+    "error": {
+      "invalid_fit_window": "Enter valid 24-hour time range(s) such as 18:00-21:00 or 11:00-14:00"
     }
   },
   "selector": {
@@ -120,7 +129,10 @@
         "name": "Period Supply Charge Cost"
       },
       "current_tariff": {
-        "name": "Current Tariff"
+        "name": "Current Electricity Price"
+      },
+      "current_fit_price": {
+        "name": "Current FiT Price"
       },
       "account_balance": {
         "name": "Account Balance"

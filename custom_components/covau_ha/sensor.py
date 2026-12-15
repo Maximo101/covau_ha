@@ -22,10 +22,23 @@ from . import CovauConfigEntry
 from .api import (
     build_service_device_name,
     is_consumption_energy_rate,
+    is_fit_energy_rate,
+    parse_time_windows,
+    resolve_current_fit_price,
     resolve_current_tariff,
     service_display_info,
 )
-from .const import CONF_GST_INCLUSIVE, DEFAULT_GST_INCLUSIVE, DOMAIN
+from .const import (
+    CONF_FIT_LOW_RATE,
+    CONF_FIT_LOW_WINDOW,
+    CONF_FIT_PEAK_WINDOW,
+    CONF_GST_INCLUSIVE,
+    DEFAULT_FIT_LOW_RATE,
+    DEFAULT_FIT_LOW_WINDOW,
+    DEFAULT_FIT_PEAK_WINDOW,
+    DEFAULT_GST_INCLUSIVE,
+    DOMAIN,
+)
 from .coordinator import CovauCoordinator
 
 CURRENCY_AUD = "AUD"
@@ -142,12 +155,15 @@ async def async_setup_entry(
                 )
 
         has_energy_rates = False
+        has_fit_rates = False
         for rate in service_data.get("rates") or []:
             slug = str(rate.get("slug") or "")
             usage_desc = str(rate.get("usage_desc") or "")
             unit_desc = str(rate.get("unit_desc") or "")
             if is_consumption_energy_rate(rate):
                 has_energy_rates = True
+            if is_fit_energy_rate(rate):
+                has_fit_rates = True
             if slug and usage_desc:
                 entities.append(
                     CovauTariffRateSensor(
@@ -163,6 +179,10 @@ async def async_setup_entry(
         if has_energy_rates:
             entities.append(
                 CovauCurrentTariffSensor(coordinator, entry, seq_product_item_id)
+            )
+        if has_fit_rates:
+            entities.append(
+                CovauCurrentFitPriceSensor(coordinator, entry, seq_product_item_id)
             )
 
     async_add_entities(entities)
@@ -691,6 +711,97 @@ class CovauCurrentTariffSensor(CovauServiceSensorBase):
             "rate_dollars_per_kwh": resolved.get("rate_dollars_per_kwh"),
             "gst_included": resolved.get("gst_included"),
             "schedule_day_type": resolved.get("schedule_day_type"),
+            "active_hour": resolved.get("active_hour"),
+        }
+
+
+class CovauCurrentFitPriceSensor(CovauServiceSensorBase):
+    """Dynamic current solar Feed-in Tariff (FiT) price in positive AUD/kWh."""
+
+    _attr_translation_key = "current_fit_price"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = f"{CURRENCY_AUD}/{UnitOfEnergy.KILO_WATT_HOUR}"
+    _attr_suggested_display_precision = 4
+    _attr_icon = "mdi:solar-power"
+    _key = "current_fit_price"
+
+    def _transition_minutes(self) -> list[int]:
+        """Return sorted minute marks (always including 0) for configured FiT windows."""
+        minutes = {0}
+        for opt_key in (CONF_FIT_PEAK_WINDOW, CONF_FIT_LOW_WINDOW):
+            raw = self._entry.options.get(opt_key)
+            if not raw:
+                continue
+            try:
+                for start_min, end_min in parse_time_windows(str(raw)):
+                    minutes.add(start_min % 60)
+                    minutes.add(end_min % 60)
+            except ValueError:
+                continue
+        return sorted(minutes)
+
+    async def async_added_to_hass(self) -> None:
+        """Register a clock listener so FiT transitions update promptly."""
+        await super().async_added_to_hass()
+        minutes = self._transition_minutes()
+        minute_arg: int | list[int] = minutes[0] if len(minutes) == 1 else minutes
+        self.async_on_remove(
+            async_track_time_change(
+                self.hass,
+                self._handle_time_change,
+                minute=minute_arg,
+                second=1,
+            )
+        )
+
+    @callback
+    def _handle_time_change(self, _now: datetime) -> None:
+        """Refresh entity state when a FiT window boundary is crossed."""
+        self.async_write_ha_state()
+
+    @property
+    def _resolved(self) -> dict[str, Any] | None:
+        options = self._entry.options
+        gst_inclusive = bool(options.get(CONF_GST_INCLUSIVE, DEFAULT_GST_INCLUSIVE))
+        peak_window = str(
+            options.get(CONF_FIT_PEAK_WINDOW, DEFAULT_FIT_PEAK_WINDOW) or ""
+        )
+        low_window = str(
+            options.get(CONF_FIT_LOW_WINDOW, DEFAULT_FIT_LOW_WINDOW) or ""
+        )
+        raw_low_rate = options.get(CONF_FIT_LOW_RATE, DEFAULT_FIT_LOW_RATE)
+        low_rate_cents = (
+            float(raw_low_rate) if raw_low_rate is not None else DEFAULT_FIT_LOW_RATE
+        )
+        return resolve_current_fit_price(
+            self._rates,
+            dt_util.now(),
+            gst_inclusive=gst_inclusive,
+            peak_window=peak_window,
+            low_window=low_window,
+            low_rate_cents=low_rate_cents,
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        resolved = self._resolved
+        if resolved is None:
+            return None
+        return resolved.get("rate_dollars_per_kwh")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        resolved = self._resolved
+        if resolved is None:
+            return {}
+        return {
+            "fit_period": resolved.get("fit_period"),
+            "usage_desc": resolved.get("usage_desc"),
+            "rate_cents_per_kwh": resolved.get("rate_cents_per_kwh"),
+            "rate_dollars_per_kwh": resolved.get("rate_dollars_per_kwh"),
+            "gst_included": resolved.get("gst_included"),
+            "peak_window": resolved.get("peak_window"),
+            "low_window": resolved.get("low_window"),
             "active_hour": resolved.get("active_hour"),
         }
 

@@ -32,7 +32,8 @@ A custom [Home Assistant](https://www.home-assistant.io/) integration that pulls
 | Period&nbsp;Feed-in *(varies&nbsp;per&nbsp;plan)* | Billing-period solar export (e.g. Standard FiT) | kWh |
 | Period&nbsp;Costs&nbsp;&amp;&nbsp;Credits *(varies&nbsp;per&nbsp;plan)* | Billing-period tier costs, solar FiT credit (negative-or-zero), and supply charge cost *(when populated by CovaU)* | AUD |
 | Tariff&nbsp;Rates *(varies&nbsp;per&nbsp;plan)* | Current plan tariff rates (e.g. Daily Supply Charge, Peak, Off-Peak, EV Off-Peak, Free Usage, Feed-in) | c/kWh or c/Day |
-| Current&nbsp;Tariff | Dynamic active electricity tariff rate for the current hour (auto-learned from your plan's interval data; ready for the Energy Dashboard) | AUD/kWh |
+| Current&nbsp;Electricity&nbsp;Price | Dynamic active electricity tariff rate for the current hour (auto-learned from your plan's interval data; ready for the Energy Dashboard) | AUD/kWh |
+| Current&nbsp;FiT&nbsp;Price *(solar&nbsp;plans)* | Dynamic active solar Feed-in Tariff export price in positive `AUD/kWh` (automatic for flat FiT; supports optional Peak and 3rd Low/Zero windows in Options) | AUD/kWh |
 
 The **Today's Billing Day** sensor also exposes `period_days`, `last_invoice_date`, `next_invoice_date`, `period_start_date`, `period_end_date`, `last_finalised_date`, `warning_message`, and `usage_message` as extra attributes.
 
@@ -46,6 +47,8 @@ Click **Configure** on the CovaU HA integration entry to customise:
 - **Display tariff rates including GST** (default enabled; disable to show GST-exclusive rates where available).
 - **Historical Long-Term Statistics import** (`Hourly` default, `Daily`, or `Disabled`).
 - **Initial hourly backfill window** (1–31 finalised days, default `14`).
+- **Peak FiT window (optional, 24h)** — e.g. `18:00-21:00` for Time-of-Use solar export plans (rate is pulled automatically from CovaU; leave blank for flat FiT plans).
+- **Low/zero FiT window (optional, 24h)** & **Low/zero FiT rate (c/kWh)** — optional 3rd FiT period (e.g. `11:00-14:00` at `0.0 c/kWh` for a midday solar sponge / free-energy window).
 
 ## Historical Charts & Energy Dashboard
 
@@ -68,7 +71,7 @@ CovaU HA bundles its own **CovaU Usage Breakdown** card — no YAML, service ID 
 
 ### Energy Dashboard
 
-In **Settings → Dashboards → Energy**, add your consumption statistics (`Peak Usage`, `Off-Peak Usage`, `EV Off-Peak Usage`, `Free Usage`) under **Grid consumption** — selecting **Current Tariff** (`AUD/kWh`) under **Use an entity with current price** — and add `Standard FiT` under **Return to grid**.
+In **Settings → Dashboards → Energy**, add your consumption statistics (`Peak Usage`, `Off-Peak Usage`, `EV Off-Peak Usage`, `Free Usage`) under **Grid consumption** — selecting **Current Electricity Price** (`AUD/kWh`) under **Use an entity with current price** — and add `Standard FiT` under **Return to grid** with **Current FiT Price** (`AUD/kWh`).
 
 ## Installation
 

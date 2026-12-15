@@ -15,11 +15,17 @@ from custom_components.covau_ha.api import CovauApiError, CovauAuthError
 from custom_components.covau_ha.config_flow import CovauConfigFlow, CovauOptionsFlow
 from custom_components.covau_ha.const import (
     CONF_ACCOUNT_NO,
+    CONF_FIT_LOW_RATE,
+    CONF_FIT_LOW_WINDOW,
+    CONF_FIT_PEAK_WINDOW,
     CONF_GST_INCLUSIVE,
     CONF_PASSWORD,
     CONF_SCAN_INTERVAL,
     CONF_STATISTICS_BACKFILL_DAYS,
     CONF_STATISTICS_MODE,
+    DEFAULT_FIT_LOW_RATE,
+    DEFAULT_FIT_LOW_WINDOW,
+    DEFAULT_FIT_PEAK_WINDOW,
     STATISTICS_MODE_DAILY,
 )
 
@@ -173,4 +179,50 @@ def test_options_flow_saves_updated_options() -> None:
         CONF_GST_INCLUSIVE: False,
         CONF_STATISTICS_MODE: STATISTICS_MODE_DAILY,
         CONF_STATISTICS_BACKFILL_DAYS: 21,
+        CONF_FIT_PEAK_WINDOW: DEFAULT_FIT_PEAK_WINDOW,
+        CONF_FIT_LOW_WINDOW: DEFAULT_FIT_LOW_WINDOW,
+        CONF_FIT_LOW_RATE: DEFAULT_FIT_LOW_RATE,
     }
+
+
+def test_options_flow_validates_and_saves_fit_windows() -> None:
+    entry = ConfigEntry(entry_id="entry_1", options={})
+    flow: Any = CovauOptionsFlow()
+    flow.config_entry = entry
+
+    bad = asyncio.run(
+        flow.async_step_init(
+            {
+                CONF_SCAN_INTERVAL: 30,
+                CONF_GST_INCLUSIVE: True,
+                CONF_STATISTICS_MODE: STATISTICS_MODE_DAILY,
+                CONF_STATISTICS_BACKFILL_DAYS: 14,
+                CONF_FIT_PEAK_WINDOW: "25:00-26:00",
+                CONF_FIT_LOW_WINDOW: "bad-window",
+                CONF_FIT_LOW_RATE: 0.0,
+            }
+        )
+    )
+    assert bad["type"] == "form"
+    assert bad["errors"] == {
+        CONF_FIT_PEAK_WINDOW: "invalid_fit_window",
+        CONF_FIT_LOW_WINDOW: "invalid_fit_window",
+    }
+
+    good = asyncio.run(
+        flow.async_step_init(
+            {
+                CONF_SCAN_INTERVAL: 30,
+                CONF_GST_INCLUSIVE: True,
+                CONF_STATISTICS_MODE: STATISTICS_MODE_DAILY,
+                CONF_STATISTICS_BACKFILL_DAYS: 14,
+                CONF_FIT_PEAK_WINDOW: "18:00-21:00",
+                CONF_FIT_LOW_WINDOW: "11:00-14:00",
+                CONF_FIT_LOW_RATE: 1.5,
+            }
+        )
+    )
+    assert good["type"] == "create_entry"
+    assert good["data"][CONF_FIT_PEAK_WINDOW] == "18:00-21:00"
+    assert good["data"][CONF_FIT_LOW_WINDOW] == "11:00-14:00"
+    assert good["data"][CONF_FIT_LOW_RATE] == 1.5

@@ -86,6 +86,9 @@ def _ensure_voluptuous_stub() -> None:
             def __eq__(self, other: object) -> bool:
                 return isinstance(other, Required) and self.schema == other.schema
 
+        class Optional(Required):
+            """Stub voluptuous.Optional."""
+
         class Schema:
             """Stub voluptuous.Schema."""
 
@@ -96,6 +99,7 @@ def _ensure_voluptuous_stub() -> None:
                 return data
 
         vol_mod.Required = Required  # type: ignore[attr-defined]
+        vol_mod.Optional = Optional  # type: ignore[attr-defined]
         vol_mod.Schema = Schema  # type: ignore[attr-defined]
         sys.modules["voluptuous"] = vol_mod
 
@@ -251,8 +255,14 @@ def _ensure_homeassistant_stubs() -> None:
             *,
             step_id: str,
             data_schema: Any = None,
+            errors: dict[str, str] | None = None,
         ) -> dict[str, Any]:
-            return {"type": "form", "step_id": step_id, "data_schema": data_schema}
+            return {
+                "type": "form",
+                "step_id": step_id,
+                "data_schema": data_schema,
+                "errors": errors or {},
+            }
 
     ha_config_entries.ConfigEntry = ConfigEntry  # type: ignore[attr-defined]
     ha_config_entries.ConfigFlow = ConfigFlow  # type: ignore[attr-defined]

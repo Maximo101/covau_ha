@@ -18,14 +18,20 @@ from homeassistant.core import callback
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
-from .api import CovauApiError, CovauAuthError, CovauClient
+from .api import CovauApiError, CovauAuthError, CovauClient, parse_time_windows
 from .const import (
     CONF_ACCOUNT_NO,
+    CONF_FIT_LOW_RATE,
+    CONF_FIT_LOW_WINDOW,
+    CONF_FIT_PEAK_WINDOW,
     CONF_GST_INCLUSIVE,
     CONF_PASSWORD,
     CONF_SCAN_INTERVAL,
     CONF_STATISTICS_BACKFILL_DAYS,
     CONF_STATISTICS_MODE,
+    DEFAULT_FIT_LOW_RATE,
+    DEFAULT_FIT_LOW_WINDOW,
+    DEFAULT_FIT_PEAK_WINDOW,
     DEFAULT_GST_INCLUSIVE,
     DEFAULT_SCAN_INTERVAL_MINUTES,
     DEFAULT_STATISTICS_BACKFILL_DAYS,
@@ -186,20 +192,47 @@ class CovauOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Manage CovaU HA options."""
+        errors: dict[str, str] = {}
+
         if user_input is not None:
-            return self.async_create_entry(
-                title="",
-                data={
-                    CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL]),
-                    CONF_GST_INCLUSIVE: bool(user_input[CONF_GST_INCLUSIVE]),
-                    CONF_STATISTICS_MODE: str(user_input[CONF_STATISTICS_MODE]),
-                    CONF_STATISTICS_BACKFILL_DAYS: int(
-                        user_input[CONF_STATISTICS_BACKFILL_DAYS]
-                    ),
-                },
+            fit_peak_window = str(
+                user_input.get(CONF_FIT_PEAK_WINDOW, DEFAULT_FIT_PEAK_WINDOW) or ""
+            ).strip()
+            fit_low_window = str(
+                user_input.get(CONF_FIT_LOW_WINDOW, DEFAULT_FIT_LOW_WINDOW) or ""
+            ).strip()
+            fit_low_rate = float(
+                user_input.get(CONF_FIT_LOW_RATE, DEFAULT_FIT_LOW_RATE)
             )
 
+            try:
+                parse_time_windows(fit_peak_window)
+            except ValueError:
+                errors[CONF_FIT_PEAK_WINDOW] = "invalid_fit_window"
+
+            try:
+                parse_time_windows(fit_low_window)
+            except ValueError:
+                errors[CONF_FIT_LOW_WINDOW] = "invalid_fit_window"
+
+            if not errors:
+                return self.async_create_entry(
+                    title="",
+                    data={
+                        CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL]),
+                        CONF_GST_INCLUSIVE: bool(user_input[CONF_GST_INCLUSIVE]),
+                        CONF_STATISTICS_MODE: str(user_input[CONF_STATISTICS_MODE]),
+                        CONF_STATISTICS_BACKFILL_DAYS: int(
+                            user_input[CONF_STATISTICS_BACKFILL_DAYS]
+                        ),
+                        CONF_FIT_PEAK_WINDOW: fit_peak_window,
+                        CONF_FIT_LOW_WINDOW: fit_low_window,
+                        CONF_FIT_LOW_RATE: round(fit_low_rate, 4),
+                    },
+                )
+
         options = self.config_entry.options
+        current_values = user_input if user_input is not None else options
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
@@ -207,7 +240,7 @@ class CovauOptionsFlow(OptionsFlow):
                     vol.Required(
                         CONF_SCAN_INTERVAL,
                         default=int(
-                            options.get(
+                            current_values.get(
                                 CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL_MINUTES
                             )
                         ),
@@ -223,13 +256,17 @@ class CovauOptionsFlow(OptionsFlow):
                     vol.Required(
                         CONF_GST_INCLUSIVE,
                         default=bool(
-                            options.get(CONF_GST_INCLUSIVE, DEFAULT_GST_INCLUSIVE)
+                            current_values.get(
+                                CONF_GST_INCLUSIVE, DEFAULT_GST_INCLUSIVE
+                            )
                         ),
                     ): selector.BooleanSelector(),
                     vol.Required(
                         CONF_STATISTICS_MODE,
                         default=str(
-                            options.get(CONF_STATISTICS_MODE, DEFAULT_STATISTICS_MODE)
+                            current_values.get(
+                                CONF_STATISTICS_MODE, DEFAULT_STATISTICS_MODE
+                            )
                         ),
                     ): selector.SelectSelector(
                         selector.SelectSelectorConfig(
@@ -241,7 +278,7 @@ class CovauOptionsFlow(OptionsFlow):
                     vol.Required(
                         CONF_STATISTICS_BACKFILL_DAYS,
                         default=int(
-                            options.get(
+                            current_values.get(
                                 CONF_STATISTICS_BACKFILL_DAYS,
                                 DEFAULT_STATISTICS_BACKFILL_DAYS,
                             )
@@ -255,6 +292,41 @@ class CovauOptionsFlow(OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
+                    vol.Optional(
+                        CONF_FIT_PEAK_WINDOW,
+                        default=str(
+                            current_values.get(
+                                CONF_FIT_PEAK_WINDOW, DEFAULT_FIT_PEAK_WINDOW
+                            )
+                            or ""
+                        ),
+                    ): selector.TextSelector(),
+                    vol.Optional(
+                        CONF_FIT_LOW_WINDOW,
+                        default=str(
+                            current_values.get(
+                                CONF_FIT_LOW_WINDOW, DEFAULT_FIT_LOW_WINDOW
+                            )
+                            or ""
+                        ),
+                    ): selector.TextSelector(),
+                    vol.Optional(
+                        CONF_FIT_LOW_RATE,
+                        default=float(
+                            current_values.get(
+                                CONF_FIT_LOW_RATE, DEFAULT_FIT_LOW_RATE
+                            )
+                        ),
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=0,
+                            max=100,
+                            step=0.01,
+                            unit_of_measurement="c/kWh",
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
+                    ),
                 }
             ),
+            errors=errors,
         )

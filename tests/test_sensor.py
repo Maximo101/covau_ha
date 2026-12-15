@@ -181,8 +181,9 @@ def test_setup_entry_adds_tariff_and_multitier_sensors() -> None:
     asyncio.run(async_setup_entry(HomeAssistant(), entry, added.extend))
 
     # 9 always-on base + 3 populated base costs (peak_cost is None so skipped)
-    # + 2 multi-tier usage (EV + Free; costs skipped when None) + 3 tariff rates + 1 current tariff
-    assert len(added) == 18
+    # + 2 multi-tier usage (EV + Free; costs skipped when None)
+    # + 3 tariff rates + 1 current electricity price + 1 current FiT price
+    assert len(added) == 19
     assert not any(isinstance(e, CovauDailyPeakCostSensor) for e in added)
     assert any(isinstance(e, CovauCurrentTariffSensor) for e in added)
 
@@ -334,3 +335,67 @@ def test_account_billing_sensors_created_and_populated() -> None:
         last_payment.extra_state_attributes["last_payment_description"]
         == "Receipt - BPAY"
     )
+
+
+def test_current_fit_price_sensor_and_gating(monkeypatch) -> None:
+    from datetime import datetime
+
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.covau_ha.const import (
+        CONF_FIT_LOW_RATE,
+        CONF_FIT_LOW_WINDOW,
+        CONF_FIT_PEAK_WINDOW,
+    )
+    from custom_components.covau_ha.sensor import CovauCurrentFitPriceSensor
+
+    coordinator, entry = _make_coordinator_and_entry()
+    entry.runtime_data = coordinator
+
+    # Without FiT rates, CovauCurrentFitPriceSensor is not created.
+    added_no_fit = []
+    asyncio.run(async_setup_entry(HomeAssistant(), entry, added_no_fit.extend))
+    assert not any(isinstance(e, CovauCurrentFitPriceSensor) for e in added_no_fit)
+
+    # Add SolarMax-style FiT rates and configure Peak + Low/Zero windows.
+    coordinator.data["services"]["100001"]["rates"] = [
+        {
+            "slug": "feed_in_off_peak_step_1",
+            "usage_desc": "Feed-in Off Peak - Step 1",
+            "unit_desc": "c/kWh",
+            "unit_rate_ex_gst": -5.0,
+            "unit_rate_inc_gst": None,
+        },
+        {
+            "slug": "feed_in_peak_step_1",
+            "usage_desc": "Feed-in Peak - Step 1",
+            "unit_desc": "c/kWh",
+            "unit_rate_ex_gst": -15.0,
+            "unit_rate_inc_gst": None,
+        },
+    ]
+    entry.options = {
+        CONF_FIT_PEAK_WINDOW: "18:00-21:00",
+        CONF_FIT_LOW_WINDOW: "11:00-14:00",
+        CONF_FIT_LOW_RATE: 0.0,
+    }
+
+    added_with_fit = []
+    asyncio.run(async_setup_entry(HomeAssistant(), entry, added_with_fit.extend))
+    fit_sensor = next(
+        e for e in added_with_fit if isinstance(e, CovauCurrentFitPriceSensor)
+    )
+    assert fit_sensor._attr_native_unit_of_measurement == "AUD/kWh"
+    assert fit_sensor._transition_minutes() == [0]
+
+    monkeypatch.setattr(dt_util, "now", lambda: datetime(2026, 12, 15, 19, 0))
+    assert fit_sensor.native_value == 0.15
+    assert fit_sensor.extra_state_attributes["fit_period"] == "Feed-in Peak"
+
+    monkeypatch.setattr(dt_util, "now", lambda: datetime(2026, 12, 15, 12, 0))
+    assert fit_sensor.native_value == 0.0
+    assert fit_sensor.extra_state_attributes["fit_period"] == "Feed-in Zero"
+
+    monkeypatch.setattr(dt_util, "now", lambda: datetime(2026, 12, 15, 15, 0))
+    assert fit_sensor.native_value == 0.05
+    assert fit_sensor.extra_state_attributes["fit_period"] == "Feed-in Off-Peak"
