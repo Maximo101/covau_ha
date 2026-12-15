@@ -100,7 +100,7 @@ Sensitive fields (login credentials, account numbers, session cookies, meter/sit
 ## Credits & Licence
 
 - Originally created by [`pvandenh`](https://github.com/pvandenh/covau_ha).
-- Maintained and contributed to by the community (modified 2026-12-14). Contributors: [`Maximo101`](https://github.com/Maximo101).
+- Maintained and contributed to by the community. PR's welcome, as long as you have tested your changes thouroughly.
 - Released under the [GNU General Public License v3.0](LICENSE).
 
 ## Disclaimer
