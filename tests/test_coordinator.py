@@ -111,9 +111,9 @@ def test_coordinator_fetches_services() -> None:
 
 def test_coordinator_retries_once_on_session_expired() -> None:
     client = _make_client()
-    client.get_customer.side_effect = [
+    client.get_customer_accounts.side_effect = [
         CovauSessionExpired("expired"),
-        {"customerName": "Synthetic User"},
+        [{"id": "100001", "code": "", "text": "POWER - 1 Test St"}],
     ]
     coordinator = CovauCoordinator(HomeAssistant(), _make_entry(), client=client)
 
@@ -135,7 +135,7 @@ def test_coordinator_invalid_credentials_triggers_reauth_without_retry() -> None
     assert client.authenticate.await_count == 1
 
 
-def test_coordinator_caches_customer_and_rate_details() -> None:
+def test_coordinator_caches_rate_details_and_skips_customer_pii() -> None:
     client = _make_client()
     client.get_rate_details.return_value = {
         "siteDetails": {"tcoDesc": "Test Plan"},
@@ -155,7 +155,8 @@ def test_coordinator_caches_customer_and_rate_details() -> None:
     first = asyncio.run(coordinator._async_update_data())
     second = asyncio.run(coordinator._async_update_data())
 
-    assert client.get_customer.await_count == 1
+    assert client.get_customer.await_count == 0
+    assert "customer" not in first
     assert client.get_rate_details.await_count == 1
     assert client.get_usage_summary.await_count == 2
     assert client.get_usage_daily.await_count == 2
@@ -168,7 +169,7 @@ def test_coordinator_caches_customer_and_rate_details() -> None:
 
 def test_coordinator_network_error_raises_update_failed() -> None:
     client = _make_client()
-    client.get_customer.side_effect = CovauApiError("connection reset")
+    client.get_customer_accounts.side_effect = CovauApiError("connection reset")
     coordinator = CovauCoordinator(HomeAssistant(), _make_entry(), client=client)
 
     with pytest.raises(UpdateFailed, match="Unable to fetch CovaU data"):
@@ -230,9 +231,9 @@ def test_coordinator_daily_stats_mode_uses_no_interval_calls() -> None:
 def test_coordinator_uses_refresh_token_before_full_relogin() -> None:
     client = _make_client()
     client.refresh_session.return_value = {"success": True}
-    client.get_customer.side_effect = [
+    client.get_customer_accounts.side_effect = [
         CovauSessionExpired("expired"),
-        {"customerName": "Synthetic User"},
+        [{"id": "100001", "code": "", "text": "POWER - 1 Test St"}],
     ]
     coordinator = CovauCoordinator(HomeAssistant(), _make_entry(), client=client)
 
@@ -272,3 +273,22 @@ def test_coordinator_fetches_billing_and_handles_non_fatal_billing_error() -> No
     data2 = asyncio.run(coordinator._async_update_data())
     assert data2["billing"] is None
     assert "100001" in data2["services"]
+
+
+def test_coordinator_shutdown_logs_out_and_force_refresh_clears_caches() -> None:
+    client = _make_client()
+    coordinator = CovauCoordinator(HomeAssistant(), _make_entry(), client=client)
+    coordinator._rate_details_cache["100001"] = (1.0, {"pricings": []})
+    coordinator._last_stats_import["100001"] = (1.0, {"mode": "hourly"})
+    coordinator._tariff_schedule_cache["100001"] = (1.0, {"weekday": {"0": "peak"}})
+    coordinator.async_request_refresh = AsyncMock()  # type: ignore[method-assign]
+
+    asyncio.run(coordinator.async_force_refresh_all())
+    assert coordinator._rate_details_cache == {}
+    assert coordinator._last_stats_import == {}
+    assert coordinator._tariff_schedule_cache == {}
+    coordinator.async_request_refresh.assert_awaited_once()
+
+    asyncio.run(coordinator.async_shutdown())
+    client.logout.assert_awaited_once()
+    client.close.assert_awaited_once()

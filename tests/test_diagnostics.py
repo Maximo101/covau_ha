@@ -35,7 +35,7 @@ def test_diagnostics_redacts_sensitive_fields() -> None:
                 "transType": "Receipt",
                 "transDate": "2026-12-04",
                 "amount": -200.0,
-                "descr": "Receipt - BPAY",
+                "descr": "Receipt - BPAY Ref 12345678",
             },
             {
                 "transId": "9002",
@@ -88,6 +88,6 @@ def test_diagnostics_redacts_sensitive_fields() -> None:
 
     txs = diag["coordinator"]["data"]["transactions"]
     assert txs[0]["transId"] == "**REDACTED**"
-    assert txs[0]["descr"] == "Receipt - BPAY"
+    assert txs[0]["descr"] == "Receipt - BPAY Ref **REDACTED**"
     assert txs[1]["transId"] == "**REDACTED**"
     assert txs[1]["descr"] == "Invoice - **REDACTED**"

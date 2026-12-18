@@ -79,14 +79,13 @@ async def async_setup_entry(
     entities: list[SensorEntity] = []
 
     data = coordinator.data or {}
-    if isinstance(data.get("billing"), dict):
-        entities.extend(
-            [
-                CovauAccountBalanceSensor(coordinator, entry),
-                CovauInvoiceDueDateSensor(coordinator, entry),
-                CovauLastPaymentAmountSensor(coordinator, entry),
-            ]
-        )
+    entities.extend(
+        [
+            CovauAccountBalanceSensor(coordinator, entry),
+            CovauInvoiceDueDateSensor(coordinator, entry),
+            CovauLastPaymentAmountSensor(coordinator, entry),
+        ]
+    )
 
     services = data.get("services", {})
     for seq_product_item_id, service in services.items():

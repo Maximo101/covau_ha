@@ -625,31 +625,12 @@ def resolve_current_tariff(
         else:
             return None
 
-    if gst_inclusive:
-        raw_rate = matched_rate.get("unit_rate_inc_gst")
-        if raw_rate is None:
-            raw_rate = matched_rate.get("unit_rate_ex_gst")
-            gst_included = False
-        else:
-            gst_included = True
-    else:
-        raw_rate = matched_rate.get("unit_rate_ex_gst")
-        if raw_rate is None:
-            raw_rate = matched_rate.get("unit_rate_inc_gst")
-            gst_included = True
-        else:
-            gst_included = False
-
-    if raw_rate is None:
+    extracted = _extract_rate_values(
+        matched_rate, gst_inclusive=gst_inclusive, absolute=False
+    )
+    if extracted is None:
         return None
-
-    unit_desc = str(matched_rate.get("unit_desc") or "").strip().lower()
-    if unit_desc.startswith("c/"):
-        rate_cents = round(float(raw_rate), 4)
-        rate_dollars = round(float(raw_rate) / 100.0, 5)
-    else:
-        rate_dollars = round(float(raw_rate), 5)
-        rate_cents = round(float(raw_rate) * 100.0, 4)
+    rate_cents, rate_dollars, gst_included = extracted
 
     period_label = (
         "Flat Rate"
@@ -1021,6 +1002,14 @@ def normalize_transactions(raw: list[dict[str, Any]] | None) -> list[dict[str, A
     return normalized
 
 
+_URL_QUERY_RE = re.compile(r"(https?://[^\s?'\"#]+)\?[^\s'\"#]+")
+
+
+def _sanitise_error_text(value: Any) -> str:
+    """Strip query parameters from URLs inside error messages before logging."""
+    return _URL_QUERY_RE.sub(r"\1?**REDACTED**", str(value))
+
+
 class CovauClient:
     """Thin async client for the CovaU customer portal REST API."""
 
@@ -1064,14 +1053,21 @@ class CovauClient:
                 params=params,
                 headers={"Accept": "application/json"},
                 timeout=self._timeout,
+                allow_redirects=False,
             ) as resp:
                 if resp.status in (401, 403):
                     raise CovauSessionExpired(f"CovaU session expired ({resp.status})")
+                if 300 <= resp.status < 400:
+                    raise CovauApiError(
+                        f"Unexpected redirect from CovaU ({resp.status})"
+                    )
                 resp.raise_for_status()
                 if resp.content_length == 0:
                     return None
                 return await resp.json(content_type=None)
         except CovauSessionExpired:
+            raise
+        except CovauApiError:
             raise
         except aiohttp.ClientResponseError as err:
             if err.status in (401, 403):
@@ -1079,10 +1075,12 @@ class CovauClient:
                     f"CovaU session expired ({err.status})"
                 ) from err
             raise CovauApiError(
-                f"CovaU API error ({err.status}): {err.message}"
+                f"CovaU API error ({err.status}): {_sanitise_error_text(err.message)}"
             ) from err
         except (aiohttp.ClientError, TimeoutError) as err:
-            raise CovauApiError(f"Error communicating with CovaU: {err}") from err
+            raise CovauApiError(
+                f"Error communicating with CovaU: {_sanitise_error_text(err)}"
+            ) from err
         except ValueError as err:
             raise CovauApiError(f"Invalid JSON response from CovaU: {err}") from err
 
@@ -1103,7 +1101,13 @@ class CovauClient:
             self.is_authenticated = False
             raise
 
-    async def authenticate(self, account_no: str, password: str) -> Any:
+    async def authenticate(
+        self,
+        account_no: str,
+        password: str,
+        *,
+        remember_me: bool = True,
+    ) -> Any:
         """Log in and establish the session cookies."""
         self.is_authenticated = False
         try:
@@ -1113,7 +1117,7 @@ class CovauClient:
                 json_body={
                     "OssLogin": account_no,
                     "Password": password,
-                    "rememberMe": True,
+                    "rememberMe": remember_me,
                 },
             )
         except CovauSessionExpired as err:
@@ -1123,9 +1127,24 @@ class CovauClient:
             raise CovauAuthError(
                 str(result.get("message") or "Invalid CovaU account number or password")
             )
+        if not isinstance(result, dict):
+            raise CovauApiError("Unexpected login response from CovaU")
 
         self.is_authenticated = True
         return result
+
+    async def logout(self) -> None:
+        """Best-effort portal logout to revoke server-side session tokens."""
+        was_authenticated = self.is_authenticated
+        self.is_authenticated = False
+        if not was_authenticated:
+            return
+        try:
+            await self._raw_request_json(
+                "POST", "/wp-json/covau/v1/logout", json_body={}
+            )
+        except (CovauSessionExpired, CovauApiError) as err:
+            _LOGGER.debug("Best-effort CovaU logout failed: %s", err)
 
     async def ping(self) -> bool:
         """Check whether the current session is still valid."""

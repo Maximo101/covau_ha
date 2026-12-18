@@ -13,7 +13,7 @@ _LOGGER = logging.getLogger(__name__)
 
 CARD_FILENAME = "covau-usage-card.js"
 CARD_URL_BASE = f"/{DOMAIN}/{CARD_FILENAME}"
-CARD_VERSION = "4"
+CARD_VERSION = "5"
 _FRONTEND_REGISTERED_KEY = f"{DOMAIN}_frontend_registered"
 
 

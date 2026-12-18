@@ -10,13 +10,15 @@ A custom [Home Assistant](https://www.home-assistant.io/) integration that pulls
 - Automatically discovers all billable sites/services on your account and creates a dedicated Home Assistant device per service, plus a **CovaU Account** device for account-level billing
 - Polls every 30 minutes (customisable via Options) and exposes the following sensors:
 
-#### Account-level billing sensors (`CovaU Account`)
+#### Account-level billing & control entities (`CovaU Account`)
 
-| Sensor | Description | Unit |
+| Entity | Description | Unit |
 |---|---|---|
 | Account&nbsp;Balance | Current customer account balance (with `recent_transactions`, `bill_cycle`, and invoice/payment attributes) | AUD |
 | Invoice&nbsp;Due&nbsp;Date | Due date of the latest invoice | Date |
 | Last&nbsp;Payment&nbsp;Amount | Amount of the most recent receipt/payment (with `last_payment_date` and `last_payment_description`) | AUD |
+| Refresh&nbsp;Data *(button)* | Triggers an immediate poll of CovaU portal data | — |
+| Re-import&nbsp;Statistics&nbsp;&amp;&nbsp;Tariffs *(button)* | Clears cached tariff/statistics throttles and forces a full re-import | — |
 
 #### Service-level sensors *(per service)*
 
@@ -62,7 +64,7 @@ CovaU HA bundles its own **CovaU Usage Breakdown** card — no YAML, service ID 
 
 1. Open any Home Assistant dashboard and click **Edit** (pencil icon) → **Add Card**.
 2. Switch to the **By card** tab and search for **CovaU**.
-3. Click **CovaU Usage Breakdown** — it automatically discovers your CovaU Long-Term Statistics and renders the stacked bar chart with CovaU's colours, a **Daily / Hourly** toggle, clickable legend filters, and hover tooltips showing combined totals.
+3. Click **CovaU Usage Breakdown** — it automatically discovers your CovaU Long-Term Statistics and renders the stacked bar chart with CovaU's colours, a **Daily / Hourly** toggle, an automatic service switcher for multi-service accounts, clickable legend filters, and hover tooltips showing combined totals.
 4. Click **Save** (or customise the title, default view, days to show, chart height, or service in the visual card editor).
 
 ![Adding the CovaU Usage Breakdown card](docs/card.png)
@@ -100,7 +102,7 @@ Sensitive fields (login credentials, account numbers, session cookies, meter/sit
 ## Credits & Licence
 
 - Originally created by [`pvandenh`](https://github.com/pvandenh/covau_ha).
-- Maintained and contributed to by the community. PR's welcome, as long as you have tested your changes thouroughly.
+- Maintained and contributed to by the community. PRs welcome, as long as you have tested your changes thoroughly.
 - Released under the [GNU General Public License v3.0](LICENSE).
 
 ## Disclaimer

@@ -126,6 +126,7 @@ class CovauUsageCard extends HTMLElement {
     this._hiddenTiers = new Set();
     this._services = {};
     this._selectedServiceId = null;
+    this._userSelectedServiceId = null;
     this._buckets = [];
     this._activeTierKeys = [];
     this._loading = false;
@@ -161,6 +162,7 @@ class CovauUsageCard extends HTMLElement {
       ...(config || {}),
     };
     this._activePeriod = this._config.period === "hour" ? "hour" : "day";
+    this._userSelectedServiceId = null;
     this._lastFetchKey = null;
     this._render();
     if (this._hass) {
@@ -236,9 +238,30 @@ class CovauUsageCard extends HTMLElement {
         if (!parsed) continue;
         const { serviceId, tierKey } = parsed;
         if (!services[serviceId]) {
-          services[serviceId] = { id: serviceId, tiers: {} };
+          services[serviceId] = {
+            id: serviceId,
+            label: `Service ${serviceId}`,
+            tiers: {},
+          };
         }
         services[serviceId].tiers[tierKey] = sid;
+        const rawName = typeof item?.name === "string" ? item.name.trim() : "";
+        if (rawName && services[serviceId].label === `Service ${serviceId}`) {
+          const tier = TIER_BY_KEY[tierKey];
+          const suffixes = tier
+            ? [` ${tier.label} Usage`, ` ${tier.label}`]
+            : [];
+          let cleaned = rawName;
+          for (const sfx of suffixes) {
+            if (cleaned.endsWith(sfx) && cleaned.length > sfx.length) {
+              cleaned = cleaned.slice(0, -sfx.length).trim();
+              break;
+            }
+          }
+          if (cleaned) {
+            services[serviceId].label = cleaned;
+          }
+        }
       }
     }
     return services;
@@ -251,7 +274,9 @@ class CovauUsageCard extends HTMLElement {
       this._activePeriod === "hour"
         ? Math.min(Math.max(Number(this._config.hourly_days) || 2, 1), 7)
         : Math.min(Math.max(Number(this._config.days_to_show) || 14, 1), 31);
-    const fetchKey = `${this._config.service_id || "auto"}|${this._activePeriod}|${days}`;
+    const activeServiceKey =
+      this._userSelectedServiceId || this._config.service_id || "auto";
+    const fetchKey = `${activeServiceKey}|${this._activePeriod}|${days}`;
     if (!force && fetchKey === this._lastFetchKey && this._buckets.length > 0) {
       return;
     }
@@ -274,7 +299,9 @@ class CovauUsageCard extends HTMLElement {
         return;
       }
 
-      const preferred = String(this._config.service_id || "").trim();
+      const preferred = String(
+        this._userSelectedServiceId || this._config.service_id || ""
+      ).trim();
       this._selectedServiceId =
         preferred && this._services[preferred] ? preferred : serviceIds[0];
 
@@ -339,6 +366,12 @@ class CovauUsageCard extends HTMLElement {
   _setPeriod(period) {
     if (this._activePeriod === period) return;
     this._activePeriod = period;
+    this._loadData(true);
+  }
+
+  _setService(serviceId) {
+    if (!serviceId || serviceId === this._selectedServiceId) return;
+    this._userSelectedServiceId = serviceId;
     this._loadData(true);
   }
 
@@ -411,6 +444,22 @@ class CovauUsageCard extends HTMLElement {
           font-weight: 500;
           color: var(--primary-text-color);
           margin: 0;
+        }
+        .header-controls {
+          display: inline-flex;
+          align-items: center;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+        .service-select {
+          background: var(--card-background-color, transparent);
+          color: var(--primary-text-color);
+          border: 1px solid var(--divider-color, rgba(127,127,127,0.3));
+          border-radius: 16px;
+          font-size: 12px;
+          padding: 4px 10px;
+          font-family: inherit;
+          cursor: pointer;
         }
         .period-toggle {
           display: inline-flex;
@@ -567,9 +616,25 @@ class CovauUsageCard extends HTMLElement {
       <ha-card>
         <div class="header">
           <h2 class="title">${title}</h2>
-          <div class="period-toggle" role="group" aria-label="Chart granularity">
-            <button class="period-btn ${this._activePeriod === "day" ? "active" : ""}" data-period="day">Daily</button>
-            <button class="period-btn ${this._activePeriod === "hour" ? "active" : ""}" data-period="hour">Hourly</button>
+          <div class="header-controls">
+            ${
+              Object.keys(this._services).length > 1
+                ? `<select class="service-select" aria-label="Service">${Object.values(
+                    this._services
+                  )
+                    .map(
+                      (svc) =>
+                        `<option value="${escapeHtml(svc.id)}" ${
+                          svc.id === this._selectedServiceId ? "selected" : ""
+                        }>${escapeHtml(svc.label || `Service ${svc.id}`)}</option>`
+                    )
+                    .join("")}</select>`
+                : ""
+            }
+            <div class="period-toggle" role="group" aria-label="Chart granularity">
+              <button class="period-btn ${this._activePeriod === "day" ? "active" : ""}" data-period="day">Daily</button>
+              <button class="period-btn ${this._activePeriod === "hour" ? "active" : ""}" data-period="hour">Hourly</button>
+            </div>
           </div>
         </div>
         ${this._activeTierKeys.length ? `<div class="kpi-row">${kpiHtml}</div>` : ""}
@@ -587,6 +652,9 @@ class CovauUsageCard extends HTMLElement {
       </ha-card>
     `;
 
+    this.shadowRoot
+      .querySelector(".service-select")
+      ?.addEventListener("change", (e) => this._setService(e.target.value));
     this.shadowRoot.querySelectorAll(".period-btn").forEach((btn) => {
       btn.addEventListener("click", () => this._setPeriod(btn.dataset.period));
     });
@@ -905,15 +973,15 @@ class CovauUsageCardEditor extends HTMLElement {
         </label>
         <label>
           <span>Daily Days to Show (1–31)</span>
-          <input id="days_to_show" type="number" min="1" max="31" value="${this._config.days_to_show ?? 14}" />
+          <input id="days_to_show" type="number" min="1" max="31" value="${Math.min(Math.max(Number(this._config.days_to_show) || 14, 1), 31)}" />
         </label>
         <label>
           <span>Hourly Days to Show (1–7)</span>
-          <input id="hourly_days" type="number" min="1" max="7" value="${this._config.hourly_days ?? 2}" />
+          <input id="hourly_days" type="number" min="1" max="7" value="${Math.min(Math.max(Number(this._config.hourly_days) || 2, 1), 7)}" />
         </label>
         <label>
           <span>Chart Height (px)</span>
-          <input id="height" type="number" min="200" max="520" step="10" value="${this._config.height ?? 320}" />
+          <input id="height" type="number" min="200" max="520" step="10" value="${Math.min(Math.max(Number(this._config.height) || 320, 200), 520)}" />
         </label>
         ${serviceField}
       </div>

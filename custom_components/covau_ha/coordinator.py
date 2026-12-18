@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date, timedelta
 import logging
 import time
@@ -39,6 +40,7 @@ from .const import (
     DEFAULT_STATISTICS_BACKFILL_DAYS,
     DEFAULT_STATISTICS_MODE,
     DOMAIN,
+    INTERVAL_REQUEST_DELAY_SECONDS,
     MAX_SCAN_INTERVAL_MINUTES,
     MAX_STATISTICS_BACKFILL_DAYS,
     MIN_SCAN_INTERVAL_MINUTES,
@@ -126,12 +128,9 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         self.entry = entry
         self.account_no: str = entry.data[CONF_ACCOUNT_NO]
-        self.password: str = entry.data[CONF_PASSWORD]
         self.client = client or CovauClient(
             session=async_create_clientsession(hass)
         )
-        self._customer: dict[str, Any] | None = None
-        self._customer_loaded = False
         self._has_authenticated_once = False
         self._rate_details_cache: dict[str, tuple[float, dict[str, Any] | None]] = {}
         self._last_stats_import: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -140,8 +139,18 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ] = {}
 
     async def async_shutdown(self) -> None:
-        """Close resources."""
+        """Best-effort portal logout and close resources."""
+        logout_fn = getattr(self.client, "logout", None)
+        if callable(logout_fn):
+            await logout_fn()
         await self.client.close()
+
+    async def async_force_refresh_all(self) -> None:
+        """Clear cached tariffs/statistics throttles and trigger a full refresh."""
+        self._rate_details_cache.clear()
+        self._last_stats_import.clear()
+        self._tariff_schedule_cache.clear()
+        await self.async_request_refresh()
 
     async def _try_refresh_session(self) -> bool:
         """Attempt a lightweight token refresh via /security/refresh."""
@@ -162,7 +171,9 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._has_authenticated_once and await self._try_refresh_session():
             _LOGGER.debug("Refreshed CovaU session token without full re-login")
             return
-        await self.client.authenticate(self.account_no, self.password)
+        await self.client.authenticate(
+            self.account_no, str(self.entry.data[CONF_PASSWORD])
+        )
         self._has_authenticated_once = True
 
     async def _async_update_data(self) -> dict[str, Any]:
@@ -173,7 +184,9 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("CovaU session expired mid-cycle, attempting refresh/re-auth")
             try:
                 if not await self._try_refresh_session():
-                    await self.client.authenticate(self.account_no, self.password)
+                    await self.client.authenticate(
+                        self.account_no, str(self.entry.data[CONF_PASSWORD])
+                    )
                     self._has_authenticated_once = True
                 return await self._fetch_all()
             except CovauAuthError as err:
@@ -270,6 +283,8 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     if isinstance(day_rows, list):
                         interval_rows.extend(day_rows)
                     cursor += timedelta(days=1)
+                    if cursor <= end_day and INTERVAL_REQUEST_DELAY_SECONDS > 0:
+                        await asyncio.sleep(INTERVAL_REQUEST_DELAY_SECONDS)
 
                 if interval_rows:
                     existing_cached = self._tariff_schedule_cache.get(
@@ -387,15 +402,11 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _fetch_all(self) -> dict[str, Any]:
         await self._ensure_authenticated()
 
-        if not self._customer_loaded:
-            self._customer = await self.client.get_customer()
-            self._customer_loaded = True
-
         accounts = await self.client.get_customer_accounts()
         if not isinstance(accounts, list):
             _LOGGER.warning(
-                "CovaU lookup/customer-account returned unexpected shape: %r",
-                accounts,
+                "CovaU lookup/customer-account returned unexpected type: %s",
+                type(accounts).__name__,
             )
             accounts = []
 
@@ -457,7 +468,6 @@ class CovauCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             }
 
         return {
-            "customer": self._customer,
             "billing": billing,
             "transactions": transactions,
             "services": services,

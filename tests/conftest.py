@@ -133,6 +133,7 @@ def _ensure_homeassistant_stubs() -> None:
     ha_selector = _make_mod("homeassistant.helpers.selector")
     ha_update_coord = _make_mod("homeassistant.helpers.update_coordinator")
     ha_components = _make_mod("homeassistant.components")
+    ha_button = _make_mod("homeassistant.components.button")
     ha_sensor = _make_mod("homeassistant.components.sensor")
     ha_util = _make_mod("homeassistant.util")
     ha_dt = _make_mod("homeassistant.util.dt")
@@ -271,12 +272,18 @@ def _ensure_homeassistant_stubs() -> None:
     ha_config_entries.AbortFlow = _AbortFlow  # type: ignore[attr-defined]
 
     class Platform(StrEnum):
+        BUTTON = "button"
         SENSOR = "sensor"
+
+    class EntityCategory(StrEnum):
+        CONFIG = "config"
+        DIAGNOSTIC = "diagnostic"
 
     class UnitOfEnergy(StrEnum):
         KILO_WATT_HOUR = "kWh"
 
     ha_const.Platform = Platform  # type: ignore[attr-defined]
+    ha_const.EntityCategory = EntityCategory  # type: ignore[attr-defined]
     ha_const.UnitOfEnergy = UnitOfEnergy  # type: ignore[attr-defined]
 
     class HomeAssistant:
@@ -382,6 +389,11 @@ def _ensure_homeassistant_stubs() -> None:
         MEASUREMENT = "measurement"
         TOTAL = "total"
         TOTAL_INCREASING = "total_increasing"
+
+    class ButtonEntity:
+        """Stub ButtonEntity."""
+
+    ha_button.ButtonEntity = ButtonEntity  # type: ignore[attr-defined]
 
     class SensorEntity:
         """Stub SensorEntity."""

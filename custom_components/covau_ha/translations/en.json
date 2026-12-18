@@ -143,6 +143,14 @@
       "last_payment_amount": {
         "name": "Last Payment Amount"
       }
+    },
+    "button": {
+      "refresh_data": {
+        "name": "Refresh Data"
+      },
+      "reimport_statistics": {
+        "name": "Re-import Statistics & Tariffs"
+      }
     }
   }
 }

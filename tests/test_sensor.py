@@ -180,10 +180,11 @@ def test_setup_entry_adds_tariff_and_multitier_sensors() -> None:
     added = []
     asyncio.run(async_setup_entry(HomeAssistant(), entry, added.extend))
 
-    # 9 always-on base + 3 populated base costs (peak_cost is None so skipped)
+    # 3 always-registered account billing sensors (unavailable until billing loads)
+    # + 9 always-on base + 3 populated base costs (peak_cost is None so skipped)
     # + 2 multi-tier usage (EV + Free; costs skipped when None)
     # + 3 tariff rates + 1 current electricity price + 1 current FiT price
-    assert len(added) == 19
+    assert len(added) == 22
     assert not any(isinstance(e, CovauDailyPeakCostSensor) for e in added)
     assert any(isinstance(e, CovauCurrentTariffSensor) for e in added)
 

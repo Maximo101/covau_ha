@@ -63,7 +63,7 @@ class CovauConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         client = CovauClient(session=async_create_clientsession(self.hass))
         try:
-            await client.authenticate(account_no, password)
+            await client.authenticate(account_no, password, remember_me=False)
         except CovauAuthError:
             errors["base"] = "invalid_auth"
         except CovauApiError as err:
@@ -72,6 +72,8 @@ class CovauConfigFlow(ConfigFlow, domain=DOMAIN):
         except Exception:  # noqa: BLE001 - HA config flow maps unexpected errors.
             _LOGGER.exception("Unexpected CovaU setup failure")
             errors["base"] = "unknown"
+        finally:
+            await client.logout()
         return errors
 
     async def async_step_user(

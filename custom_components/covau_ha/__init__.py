@@ -13,7 +13,7 @@ from .frontend import async_register_frontend
 
 type CovauConfigEntry = ConfigEntry[CovauCoordinator]
 
-PLATFORMS: list[Platform] = [Platform.SENSOR]
+PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BUTTON]
 
 
 def _async_cleanup_legacy_device(

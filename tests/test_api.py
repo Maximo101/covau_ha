@@ -639,3 +639,49 @@ def test_resolve_current_fit_price_flat_two_tier_and_three_tier() -> None:
 
     # Non-solar service (no FiT rates) -> None
     assert resolve_current_fit_price([], datetime(2026, 12, 15, 12, 0)) is None
+
+
+def test_client_blocks_redirects_and_sanitises_error_urls() -> None:
+    session = _FakeSession([_FakeResponse(status=302)])
+    client = CovauClient(session=session)  # type: ignore[arg-type]
+
+    with pytest.raises(CovauApiError, match="Unexpected redirect"):
+        asyncio.run(client.get_customer_accounts())
+    assert session.calls[0]["allow_redirects"] is False
+
+    err_session = _FakeSession(
+        [
+            aiohttp.ClientError(
+                "GET https://www.myaccount.covau.com.au/wp-json/covau/v1/usage/daily?seqProductItemId=999999 failed"
+            )
+        ]
+    )
+    err_client = CovauClient(session=err_session)  # type: ignore[arg-type]
+    with pytest.raises(CovauApiError) as exc_info:
+        asyncio.run(err_client.get_usage_daily("999999"))
+    assert "999999" not in str(exc_info.value)
+    assert "**REDACTED**" in str(exc_info.value)
+
+
+def test_authenticate_rejects_non_dict_and_logout_is_best_effort() -> None:
+    session = _FakeSession(
+        [
+            _FakeResponse(status=200, json_data="unexpected-html"),
+            _FakeResponse(status=200, json_data={"success": True}),
+            _FakeResponse(status=404),
+        ]
+    )
+    client = CovauClient(session=session)  # type: ignore[arg-type]
+
+    with pytest.raises(CovauApiError, match="Unexpected login response"):
+        asyncio.run(client.authenticate("SYNTH001", "secret", remember_me=False))
+    assert client.is_authenticated is False
+    assert session.calls[0]["json"]["rememberMe"] is False
+
+    asyncio.run(client.authenticate("SYNTH001", "secret", remember_me=False))
+    assert client.is_authenticated is True
+
+    # Best-effort logout swallows 404 and clears is_authenticated
+    asyncio.run(client.logout())
+    assert client.is_authenticated is False
+    assert session.calls[2]["url"].endswith("/wp-json/covau/v1/logout")

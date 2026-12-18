@@ -56,7 +56,10 @@ def test_user_flow_success() -> None:
         CONF_ACCOUNT_NO: "SYNTH001",
         CONF_PASSWORD: "secret",
     }
-    mock_client.authenticate.assert_awaited_once_with("SYNTH001", "secret")
+    mock_client.authenticate.assert_awaited_once_with(
+        "SYNTH001", "secret", remember_me=False
+    )
+    mock_client.logout.assert_awaited_once()
 
 
 def test_user_flow_invalid_auth_and_cannot_connect() -> None:
